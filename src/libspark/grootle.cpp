@@ -13,12 +13,14 @@ Grootle::Grootle(
         const std::vector<GroupElement>& Gi_,
         const std::vector<GroupElement>& Hi_,
         const std::size_t n_,
-        const std::size_t m_)
+        const std::size_t m_,
+        std::string transcriptLabel_)
         : H (H_)
         , Gi (Gi_)
         , Hi (Hi_)
         , n (n_)
         , m (m_)
+        , transcriptLabel(std::move(transcriptLabel_))
 {
     if (!(n > 1 && m > 1)) {
         throw std::invalid_argument("Bad Grootle size parameters!");
@@ -26,6 +28,24 @@ Grootle::Grootle(
     if (Gi.size() != n*m || Hi.size() != n*m) {
         throw std::invalid_argument("Bad Grootle generator size!");
     }
+}
+
+Scalar Grootle::challenge(const std::vector<unsigned char>& root, const GroupElement& S1,
+        const GroupElement& V1, const GrootleProof& proof) const {
+    Transcript transcript(transcriptLabel);
+    transcript.add("H", H);
+    transcript.add("Gi", Gi);
+    transcript.add("Hi", Hi);
+    transcript.add("n", Scalar(n));
+    transcript.add("m", Scalar(m));
+    transcript.add("root", root);
+    transcript.add("S1", S1);
+    transcript.add("V1", V1);
+    transcript.add("A", proof.A);
+    transcript.add("B", proof.B);
+    transcript.add("X", proof.X);
+    transcript.add("X1", proof.X1);
+    return transcript.challenge("x");
 }
 
 // Compute a delta function vector
@@ -170,17 +190,6 @@ void Grootle::prove(
         throw std::invalid_argument("Bad Grootle proof statement!");
     }
 
-    // Set up transcript
-    Transcript transcript(LABEL_TRANSCRIPT_GROOTLE);
-    transcript.add("H", H);
-    transcript.add("Gi", Gi);
-    transcript.add("Hi", Hi);
-    transcript.add("n", Scalar(n));
-    transcript.add("m", Scalar(m));
-    transcript.add("root", root);
-    transcript.add("S1", S1);
-    transcript.add("V1", V1);
-
     // Compute A
     std::vector<Scalar> a;
     a.resize(n*m);
@@ -317,11 +326,7 @@ void Grootle::prove(
     }
 
     // Challenge
-    transcript.add("A", proof.A);
-    transcript.add("B", proof.B);
-    transcript.add("X", proof.X);
-    transcript.add("X1", proof.X1);
-    Scalar x = transcript.challenge("x");
+    const Scalar x = challenge(root, S1, V1, proof);
 
     // Compute f
     proof.f.reserve(m*(n - 1));
@@ -475,20 +480,7 @@ bool Grootle::verify(
         GrootleProof proof = proofs[t];
 
         // Reconstruct the challenge
-        Transcript transcript(LABEL_TRANSCRIPT_GROOTLE);
-        transcript.add("H", H);
-        transcript.add("Gi", Gi);
-        transcript.add("Hi", Hi);
-        transcript.add("n", Scalar(n));
-        transcript.add("m", Scalar(m));
-        transcript.add("root", roots[t]);
-        transcript.add("S1", S1[t]);
-        transcript.add("V1", V1[t]);
-        transcript.add("A", proof.A);
-        transcript.add("B", proof.B);
-        transcript.add("X", proof.X);
-        transcript.add("X1", proof.X1);
-        Scalar x = transcript.challenge("x");
+        const Scalar x = challenge(roots[t], S1[t], V1[t], proof);
 
         // Generate nonzero random verifier weights (the randomization already asserts nonzero)
         Scalar w1, w2;
@@ -581,6 +573,45 @@ bool Grootle::verify(
         return true;
     }
     return false;
+}
+
+bool Grootle::verify_exact(const std::vector<GroupElement>& S, const GroupElement& S1,
+        const std::vector<GroupElement>& V, const GroupElement& V1,
+        const std::vector<unsigned char>& root, const GrootleProof& proof) const {
+    const auto N = static_cast<std::size_t>(std::pow(n, m));
+    if (S.size() != N || V.size() != N || proof.X.size() != m || proof.X1.size() != m ||
+            proof.f.size() != m * (n - 1)) {
+        return false;
+    }
+
+    const Scalar x = challenge(root, S1, V1, proof);
+    std::vector<Scalar> f;
+    if (x.isZero() || !compute_fs(proof, x, f, n, m)) {
+        return false;
+    }
+
+    std::vector<Scalar> products;
+    products.reserve(f.size());
+    for (const Scalar& entry : f) {
+        products.push_back(entry * (x - entry));
+    }
+    if (vector_commit(Gi, Hi, f, products, H, proof.z) != proof.A + proof.B * x) {
+        return false;
+    }
+
+    std::vector<Scalar> weights(N);
+    auto next = weights.begin();
+    Scalar weightSum;
+    compute_batch_fis(weightSum, ONE, m, f, ONE, next, weights.begin(), weights.end(), n);
+
+    std::vector<Scalar> powers(m, ONE);
+    for (std::size_t i = 1; i < m; ++i) {
+        powers[i] = powers[i - 1] * x;
+    }
+    return MultiExponent(S, weights).get_multiple() ==
+            S1 * weightSum + MultiExponent(proof.X, powers).get_multiple() + H * proof.zS &&
+        MultiExponent(V, weights).get_multiple() ==
+            V1 * weightSum + MultiExponent(proof.X1, powers).get_multiple() + H * proof.zV;
 }
 
 }

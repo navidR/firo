@@ -26,9 +26,10 @@ Scalar Chaum::challenge_v1(
     const std::vector<GroupElement>& S,
     const std::vector<GroupElement>& T,
     const GroupElement& A1,
-    const std::vector<GroupElement>& A2
+    const std::vector<GroupElement>& A2,
+    const char* domain
 ) {
-    Transcript transcript(LABEL_TRANSCRIPT_CHAUM);
+    Transcript transcript(domain ? domain : LABEL_TRANSCRIPT_CHAUM);
     transcript.add("F", F);
     transcript.add("G", G);
     transcript.add("H", H);
@@ -49,7 +50,8 @@ void Chaum::prove_v1(
     const std::vector<Scalar>& z,
     const std::vector<GroupElement>& S,
     const std::vector<GroupElement>& T,
-    ChaumProofV1& proof
+    ChaumProofV1& proof,
+    const char* domain
 ) {
     // Check statement validity
     std::size_t n = x.size();
@@ -80,7 +82,7 @@ void Chaum::prove_v1(
         proof.A2[i] = T[i]*r[i] + G*s[i];
     }
 
-    Scalar c = challenge_v1(mu, S, T, proof.A1, proof.A2);
+    Scalar c = challenge_v1(mu, S, T, proof.A1, proof.A2, domain);
 
     proof.t1.resize(n);
     proof.t3 = t;
@@ -199,7 +201,8 @@ bool Chaum::verify_single_input(
     const Scalar& mu,
     const std::vector<GroupElement>& S,
     const std::vector<GroupElement>& T,
-    ChaumProofV1& proof
+    ChaumProofV1& proof,
+    const char* domain
 ) {
     // The current path accepts only the single-input statement shape.
     // Pre-activation blocks use the explicit historical compatibility path.
@@ -211,7 +214,7 @@ bool Chaum::verify_single_input(
         throw std::invalid_argument("Bad Chaum single-input semantics!");
     }
 
-    const Scalar c = challenge_v1(mu, S, T, proof.A1, proof.A2);
+    const Scalar c = challenge_v1(mu, S, T, proof.A1, proof.A2, domain);
     if (c.isZero()) {
         throw std::invalid_argument("Unexpected challenge!");
     }

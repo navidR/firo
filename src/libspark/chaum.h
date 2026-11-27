@@ -26,7 +26,8 @@ public:
         const std::vector<Scalar>& z,
         const std::vector<GroupElement>& S,
         const std::vector<GroupElement>& T,
-        ChaumProofV1& proof
+        ChaumProofV1& proof,
+        const char* domain = nullptr
     );
     // Original verification retained for pre-activation historical blocks.
     bool verify_v1(
@@ -39,7 +40,8 @@ public:
         const Scalar& mu,
         const std::vector<GroupElement>& S,
         const std::vector<GroupElement>& T,
-        ChaumProofV1& proof
+        ChaumProofV1& proof,
+        const char* domain = nullptr
     );
 
     void prove_v2(
@@ -66,7 +68,8 @@ private:
         const std::vector<GroupElement>& S,
         const std::vector<GroupElement>& T,
         const GroupElement& A1,
-        const std::vector<GroupElement>& A2
+        const std::vector<GroupElement>& A2,
+        const char* domain = nullptr
     );
     Scalar challenge_v2(
         const Scalar& mu,

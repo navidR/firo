@@ -18,7 +18,8 @@ public:
         const std::vector<GroupElement>& Gi,
         const std::vector<GroupElement>& Hi,
         const std::size_t n,
-        const std::size_t m
+        const std::size_t m,
+        std::string transcriptLabel = LABEL_TRANSCRIPT_GROOTLE
     );
 
     void prove(const std::size_t l,
@@ -45,12 +46,21 @@ public:
         const std::vector<std::size_t>& sizes,
         const std::vector<GrootleProof>& proofs); // batch of proofs
 
+    // Verify each equation independently against a full n^m cover set.
+    bool verify_exact(const std::vector<GroupElement>& S, const GroupElement& S1,
+        const std::vector<GroupElement>& V, const GroupElement& V1,
+        const std::vector<unsigned char>& root, const GrootleProof& proof) const;
+
 private:
+    Scalar challenge(const std::vector<unsigned char>& root, const GroupElement& S1,
+        const GroupElement& V1, const GrootleProof& proof) const;
+
     GroupElement H;
     std::vector<GroupElement> Gi;
     std::vector<GroupElement> Hi;
     std::size_t n;
     std::size_t m;
+    std::string transcriptLabel;
 };
 
 }
