@@ -57,6 +57,7 @@
 #include "warnings.h"
 
 #include "masternode-payments.h"
+#include "helsing/chain.h"
 
 #include "evo/specialtx.h"
 #include "evo/providertx.h"
@@ -579,13 +580,14 @@ int GetUTXOConfirmations(const COutPoint& outpoint)
     return (nPrevoutHeight > -1 && chainActive.Tip()) ? chainActive.Height() - nPrevoutHeight + 1 : -1;
 }
 
-static bool HasConsistentSparkCoinTypes(const CTransaction& tx)
+static bool HasConsistentSparkCoinTypes(const CTransaction& tx, bool allowPayout = false)
 {
     for (const auto& txout : tx.vout) {
         const CScript& script = txout.scriptPubKey;
 
         if (script.IsSparkMint() &&
-            (script.size() < 2 || script[1] != static_cast<unsigned char>(spark::COIN_TYPE_MINT))) {
+            (script.size() < 2 || (script[1] != static_cast<unsigned char>(spark::COIN_TYPE_MINT) &&
+                                   !(allowPayout && helsing::IsPayoutScript(script))))) {
             return false;
         }
 
@@ -625,7 +627,7 @@ bool CheckTransaction(const CTransaction &tx, CValidationState &state, bool fChe
     const Consensus::Params& consensus = ::Params().GetConsensus();
     if (nHeight != INT_MAX &&
         nTxHeight >= consensus.nSparkChaumV2StartBlock &&
-        !HasConsistentSparkCoinTypes(tx)) {
+        !HasConsistentSparkCoinTypes(tx, tx.IsCoinBase() && helsing::IsActive(consensus, nTxHeight))) {
         return state.DoS(100, false, REJECT_INVALID, "bad-spark-coin-type");
     }
 
@@ -777,6 +779,9 @@ bool ContextualCheckTransaction(const CTransaction& tx, CValidationState &state,
 {
     int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
     bool fDIP0003Active_context = nHeight >= consensusParams.DIP0003Height;
+    if (helsing::IsStakeType(tx.nType) && (tx.nVersion != 3 || !helsing::IsActive(consensusParams, nHeight))) {
+        return state.DoS(10, false, REJECT_INVALID, "bad-helsing-type");
+    }
 
     if (fDIP0003Active_context) {
         // Serialization sign-extends a negative nVersion into the nType half,
@@ -798,7 +803,8 @@ bool ContextualCheckTransaction(const CTransaction& tx, CValidationState &state,
                 tx.nType != TRANSACTION_SPORK &&
                 tx.nType != TRANSACTION_LELANTUS &&
                 tx.nType != TRANSACTION_SPARK &&
-                tx.nType != TRANSACTION_SPARK_V2) {
+                tx.nType != TRANSACTION_SPARK_V2 &&
+                !helsing::IsStakeType(tx.nType)) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-txns-type");
             }
             if (tx.IsCoinBase() && tx.nType != TRANSACTION_COINBASE)
@@ -1275,6 +1281,15 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             if (!CheckSpecialTx(tx, chainActive.Tip(), state))
                 return false;
 
+            if (helsing::IsStakeType(tx.nType) ||
+                    (helsing::IsActive(Params().GetConsensus(), chainActive.Height() + 1) &&
+                     tx.nType >= TRANSACTION_PROVIDER_REGISTER && tx.nType <= TRANSACTION_PROVIDER_UPDATE_REGISTRAR)) {
+                const auto parent = mapBlockIndex.find(pcoinsTip->GetBestBlock());
+                if (!helsing::CheckMempoolTx(tx, parent == mapBlockIndex.end() ? nullptr : parent->second, *pcoinsTip, pool, state)) {
+                    return false;
+                }
+            }
+
             if (pool.existsProviderTxConflict(tx)) {
                 return state.DoS(0, false, REJECT_DUPLICATE, "protx-dup");
             }
@@ -1519,6 +1534,13 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
         if (!sparkNameData.name.empty())
             pool.sparkNames[CSparkNameManager::ToUpper(sparkNameData.name)] = {sparkNameData.sparkAddress, hash};
+
+        if (helsing::IsActive(Params().GetConsensus(), chainActive.Height() + 1)) {
+            const auto parent = mapBlockIndex.find(pcoinsTip->GetBestBlock());
+            if (parent != mapBlockIndex.end()) {
+                helsing::RemoveStaleMempoolTxs(pool, *parent->second, *pcoinsTip);
+            }
+        }
 
 #ifdef ENABLE_WALLET
         if (!GetBoolArg("-disablewallet", false) && pwalletMain->sparkWallet) {
@@ -2443,6 +2465,9 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
     if (!UndoSpecialTxsInBlock(block, pindex, pfClean == nullptr)) {
         return DISCONNECT_FAILED;
     }
+    if (helsing::IsActive(Params().GetConsensus(), pindex->nHeight) && !helsing::DisconnectBlock(*pindex)) {
+        return DISCONNECT_FAILED;
+    }
 
     // undo transactions in reverse order
     for (int i = block.vtx.size() - 1; i >= 0; i--) {
@@ -2817,9 +2842,10 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     BatchProofContainer* batchProofContainer = BatchProofContainer::get_instance();
     // Keep accumulated historical batches, but verify recent blocks before
     // publishing state. Check-only paths must verify proofs directly.
+    const bool helsingActive = helsing::IsActive(chainparams.GetConsensus(), pindex->nHeight);
     auto batchMode = BatchProofContainer::Mode::Disabled;
     if (!fJustCheck && GetBoolArg("-batching", true)) {
-        batchMode = ShouldBatchSparkProofs(pindex)
+        batchMode = !helsingActive && ShouldBatchSparkProofs(pindex)
             ? BatchProofContainer::Mode::Deferred : BatchProofContainer::Mode::Block;
     }
     batchProofContainer->init(batchMode);
@@ -2957,10 +2983,12 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     }
 
-    block.sparkTxInfo->Complete();
-    if (pindex->nHeight >= chainparams.GetConsensus().nSparkChaumV2StartBlock &&
-            !spark::CheckSparkMintDuplicates(
-                state, block.sparkTxInfo->mints, pindex->nHeight)) {
+    const auto completeSparkMints = [&]() {
+        block.sparkTxInfo->Complete();
+        return pindex->nHeight < chainparams.GetConsensus().nSparkChaumV2StartBlock ||
+            spark::CheckSparkMintDuplicates(state, block.sparkTxInfo->mints, pindex->nHeight);
+    };
+    if (!helsingActive && !completeSparkMints()) {
         return false;
     }
 
@@ -2996,7 +3024,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         return state.DoS(0, error("ConnectBlock(EVOZNODES): %s", strError), REJECT_INVALID, "bad-cb-amount");
     }
 
-    if (!IsBlockPayeeValid(*block.vtx[0], pindex->nHeight, pindex->nTime, blockSubsidy)) {
+    if (!helsingActive && !IsBlockPayeeValid(*block.vtx[0], pindex->nHeight, pindex->nTime, blockSubsidy)) {
         if (!isVerifyDB) {
             LOCK(cs_main);
             mapRejectedBlocks.insert(std::make_pair(block.GetHash(), GetTime()));
@@ -3025,6 +3053,20 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             return state.DoS(100, false, REJECT_INVALID, "bad-spark-batch-proof");
     } catch (const std::bad_alloc&) {
         return state.Error("ConnectBlock(): memory allocation failed while verifying Spark batch");
+    }
+
+    helsing::BlockChanges helsingChanges;
+    if (helsingActive) {
+        const auto spends = helsing::GetBlockSpendTags(block);
+        if (!helsing::CheckBlock(block, *pindex->pprev, view, spends, helsingChanges, state)) {
+            return false;
+        }
+        if (!CheckHelsingBlockPayments(block, *pindex->pprev, blockSubsidy)) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-helsing-payee");
+        }
+        if (!completeSparkMints()) {
+            return false;
+        }
     }
 
     if (!ProcessSpecialTxsInBlock(block, pindex, state, isVerifyDB ? false : fJustCheck, fScriptChecks, !isVerifyDB)) {
@@ -3098,6 +3140,10 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     if (!spark::ConnectBlockSpark(state, chainparams, pindex, &block, fJustCheck || isVerifyDB, isVerifyDB))
         return false;
+
+    if (helsingActive && (!fJustCheck || isVerifyDB)) {
+        helsing::ConnectBlock(block, *pindex, helsingChanges);
+    }
 
     if (fJustCheck) {
         if (isVerifyDB) {
@@ -3538,6 +3584,10 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
     }
     // Update chainActive and related variables.
     UpdateTip(pindexDelete->pprev, chainparams);
+    if (helsing::IsActive(chainparams.GetConsensus(), pindexDelete->nHeight)) {
+        helsing::RemoveStaleMempoolTxs(mempool, *pindexDelete->pprev, *pcoinsTip);
+        helsing::RemoveStaleMempoolTxs(txpools.getStemTxPool(), *pindexDelete->pprev, *pcoinsTip);
+    }
 
 #ifdef ENABLE_WALLET
     // Update mint/spend wallet. The rollback data is taken from the transactions of the
@@ -3658,6 +3708,10 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
 
     // Update chainActive & related variables.
     UpdateTip(pindexNew, chainparams);
+    if (helsing::IsActive(chainparams.GetConsensus(), pindexNew->nHeight)) {
+        helsing::RemoveStaleMempoolTxs(mempool, *pindexNew, *pcoinsTip);
+        helsing::RemoveStaleMempoolTxs(txpools.getStemTxPool(), *pindexNew, *pcoinsTip);
+    }
 
 #ifdef ENABLE_WALLET
     // Sync with Spark wallet

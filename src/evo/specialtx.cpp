@@ -6,6 +6,7 @@
 #include "clientversion.h"
 #include "consensus/validation.h"
 #include "hash.h"
+#include "helsing/chain.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "validation.h"
@@ -49,6 +50,8 @@ bool CheckSpecialTx(const CTransaction& tx, const CBlockIndex* pindexPrev, CVali
         // spark transaction checks are done in other places
         return true;
     case TRANSACTION_ALIAS:
+    case helsing::STAKE_TX_TYPE:
+    case helsing::UPDATE_TX_TYPE:
         return true;
     }
 
@@ -79,6 +82,8 @@ bool ProcessSpecialTx(const CTransaction& tx, const CBlockIndex* pindex, CValida
     case TRANSACTION_SPARK_V2:
         return true;
     case TRANSACTION_ALIAS:
+    case helsing::STAKE_TX_TYPE:
+    case helsing::UPDATE_TX_TYPE:
         return true;
     }
 
@@ -109,6 +114,8 @@ bool UndoSpecialTx(const CTransaction& tx, const CBlockIndex* pindex)
     case TRANSACTION_SPARK_V2:
         return true;
     case TRANSACTION_ALIAS:
+    case helsing::STAKE_TX_TYPE:
+    case helsing::UPDATE_TX_TYPE:
         return true;
     }
 

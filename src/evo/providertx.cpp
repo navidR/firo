@@ -16,6 +16,7 @@
 #include "streams.h"
 #include "univalue.h"
 #include "validation.h"
+#include "helsing/chain.h"
 
 template <typename ProTx>
 static bool CheckService(const uint256& proTxHash, const ProTx& proTx, CValidationState& state)
@@ -237,6 +238,9 @@ bool CheckProUpServTx(const CTransaction& tx, const CBlockIndex* pindexPrev, CVa
         if (!mn) {
             return state.DoS(100, false, REJECT_INVALID, "bad-protx-hash");
         }
+        if (helsing::IsPrivateMasternode(*mn)) {
+            return state.DoS(10, false, REJECT_INVALID, "bad-helsing-update-type");
+        }
 
         // don't allow updating to addresses already used by other MNs
         if (mnList.HasUniqueProperty(ptx.addr) && mnList.GetUniquePropertyMN(ptx.addr)->proTxHash != ptx.proTxHash) {
@@ -301,6 +305,9 @@ bool CheckProUpRegTx(const CTransaction& tx, const CBlockIndex* pindexPrev, CVal
         auto dmn = mnList.GetMN(ptx.proTxHash);
         if (!dmn) {
             return state.DoS(100, false, REJECT_INVALID, "bad-protx-hash");
+        }
+        if (helsing::IsPrivateMasternode(*dmn)) {
+            return state.DoS(10, false, REJECT_INVALID, "bad-helsing-update-type");
         }
 
         // don't allow reuse of payee key for other keys (don't allow people to put the payee key onto an online server)
@@ -373,6 +380,9 @@ bool CheckProUpRevTx(const CTransaction& tx, const CBlockIndex* pindexPrev, CVal
         auto dmn = mnList.GetMN(ptx.proTxHash);
         if (!dmn)
             return state.DoS(100, false, REJECT_INVALID, "bad-protx-hash");
+        if (helsing::IsPrivateMasternode(*dmn)) {
+            return state.DoS(10, false, REJECT_INVALID, "bad-helsing-update-type");
+        }
 
         if (!CheckInputsHash(tx, ptx, state))
             return false;

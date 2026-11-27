@@ -567,6 +567,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
         strUsage += HelpMessageOpt("-sparksingleinputheight=<n>", "Activate single-input Spark V1 rules at height <n> (regtest-only)");
         strUsage += HelpMessageOpt("-sparkchaumv2height=<n>", "Activate versioned Spark Chaum V2 spends at height <n> (regtest-only; must not precede the single-input height)");
+        strUsage += HelpMessageOpt("-helsingheight=<n>", "Activate Helsing at height <n> (regtest only, at or after DIP3 enforcement and Spark Chaum V2)");
     }
     const std::string debugCategories = LogInstance().LogCategoriesString(); // Don't translate category names.
     strUsage += HelpMessageOpt("-debug=<category>", strprintf(_("Output debugging information (default: %u, supplying <category> is optional)"), 0) + ". " +
@@ -1545,6 +1546,14 @@ bool AppInitParameterInteraction()
                 pSingleInputHeight, pChaumV2Height);
         } catch (const std::exception& e) {
             return InitError(e.what());
+        }
+    }
+    if (IsArgSet("-helsingheight")) {
+        const auto& consensus = chainparams.GetConsensus();
+        int32_t height;
+        if (!consensus.IsRegtest() || !ParseInt32(GetArg("-helsingheight", ""), &height) ||
+                height >= INT_MAX || height < std::max({1, consensus.DIP0003EnforcementHeight, consensus.nSparkStartBlock, consensus.nSparkChaumV2StartBlock})) {
+            return InitError("-helsingheight requires regtest and a height at or after DIP3 enforcement and Spark Chaum V2.");
         }
     }
     fSkipMnpayoutCheck = GetBoolArg("-skipmnpayoutcheck", false);

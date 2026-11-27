@@ -8,6 +8,9 @@
 #include "script/standard.h"
 #include "init.h"
 #include "masternode-payments.h"
+#include "helsing/chain.h"
+#include "helsing/protocol.h"
+#include "spark/state.h"
 #include "util.h"
 #include "validation.h"
 
@@ -59,9 +62,76 @@ bool IsBlockPayeeValid(const CTransaction& txNew, int nBlockHeight, int nTime, C
     return false;
 }
 
-void FillBlockPayments(CMutableTransaction& txNew, int nBlockHeight, int nTime, CAmount blockReward, std::vector<CTxOut>& voutMasternodePaymentsRet, std::vector<CTxOut>& /*voutSuperblockPaymentsRet*/)
+static void PaymentsForPayee(const CDeterministicMNCPtr& payee, const CBlockIndex& parent, int nTime,
+                            CAmount blockReward, std::vector<CTxOut>& outputs)
 {
-    if (!mnpayments.GetMasternodeTxOuts(nBlockHeight, nTime, blockReward, voutMasternodePaymentsRet)) {
+    outputs.clear();
+    const int height = parent.nHeight + 1;
+    CAmount reward = GetMasternodePayment(height, nTime, blockReward);
+    if (!payee || reward <= 0) {
+        return;
+    }
+
+    if (helsing::IsPrivateMasternode(*payee)) {
+        const auto& chain = Params().GetConsensus().hashGenesisBlock;
+        const uint256 id = helsing::PayoutIdentifier(chain, height, parent.GetBlockHash(), 0, payee->collateralOutpoint.hash);
+        spark::Address address(spark::Params::get_default());
+        address.decode(helsing::GetSparkPayee(*payee));
+        const auto coin = helsing::MakePayoutCoin(chain, id, address, reward);
+        CDataStream encoded(SER_NETWORK, 0);
+        encoded << coin;
+        CScript script = CScript() << OP_SPARKMINT;
+        script.insert(script.end(), encoded.begin(), encoded.end());
+        outputs.emplace_back(reward, std::move(script));
+        return;
+    }
+
+    CAmount operatorReward = 0;
+    if (payee->nOperatorReward != 0 && !payee->pdmnState->scriptOperatorPayout.empty()) {
+        operatorReward = (reward * payee->nOperatorReward) / 10000;
+        reward -= operatorReward;
+    }
+    if (reward > 0) {
+        outputs.emplace_back(reward, payee->pdmnState->scriptPayout);
+    }
+    if (operatorReward > 0) {
+        outputs.emplace_back(operatorReward, payee->pdmnState->scriptOperatorPayout);
+    }
+}
+
+bool CheckHelsingBlockPayments(const CBlock& block, const CBlockIndex& parent, CAmount blockReward)
+{
+    const auto list = deterministicMNManager->GetListForBlock(&parent);
+    const auto payee = helsing::SelectPayee(list, parent.nHeight + 1, helsing::GetBlockSpendTags(block));
+    std::vector<CTxOut> expected;
+    PaymentsForPayee(payee, parent, block.nTime, blockReward, expected);
+
+    const auto& actual = block.vtx[0]->vout;
+    const auto isPayout = [](const CTxOut& out) { return helsing::IsPayoutScript(out.scriptPubKey); };
+    if (std::count_if(actual.begin(), actual.end(), isPayout) != std::count_if(expected.begin(), expected.end(), isPayout)) {
+        return false;
+    }
+    for (const auto& output : expected) {
+        if (std::find(actual.begin(), actual.end(), output) == actual.end()) {
+            return false;
+        }
+        if (isPayout(output)) {
+            spark::Coin coin;
+            spark::ParseSparkMintCoin(output.scriptPubKey, coin);
+            block.sparkTxInfo->mints.push_back(std::move(coin));
+        }
+    }
+    return true;
+}
+
+void FillBlockPayments(CMutableTransaction& txNew, int nBlockHeight, int nTime, CAmount blockReward, std::vector<CTxOut>& voutMasternodePaymentsRet, std::vector<CTxOut>& /*voutSuperblockPaymentsRet*/, const CBlock* candidate)
+{
+    if (candidate && helsing::IsActive(Params().GetConsensus(), nBlockHeight)) {
+        const auto& parent = *chainActive[nBlockHeight - 1];
+        const auto list = deterministicMNManager->GetListForBlock(&parent);
+        auto payee = helsing::SelectPayee(list, nBlockHeight, helsing::GetBlockSpendTags(*candidate));
+        PaymentsForPayee(payee, parent, nTime, blockReward, voutMasternodePaymentsRet);
+    } else if (!mnpayments.GetMasternodeTxOuts(nBlockHeight, nTime, blockReward, voutMasternodePaymentsRet)) {
         LogPrint("mnpayments", "%s -- no znode to pay (MN list probably empty)\n", __func__);
     }
 
@@ -84,6 +154,9 @@ std::string GetRequiredPaymentsString(int nBlockHeight, const CDeterministicMNCP
 {
     std::string strPayee = "Unknown";
     if (payee) {
+        if (helsing::IsPrivateMasternode(*payee)) {
+            return helsing::GetSparkPayee(*payee);
+        }
         CTxDestination dest;
         if (!ExtractDestination(payee->pdmnState->scriptPayout, dest))
             assert(false);
@@ -164,8 +237,6 @@ bool CMasternodePayments::GetBlockTxOuts(int nBlockHeight, int nTime, CAmount bl
         return false;
     }
 
-    CAmount masternodeReward = GetMasternodePayment(nBlockHeight, nTime, blockReward);
-
     const CBlockIndex* pindex;
     {
         LOCK(cs_main);
@@ -177,21 +248,7 @@ bool CMasternodePayments::GetBlockTxOuts(int nBlockHeight, int nTime, CAmount bl
         return false;
     }
 
-    CAmount operatorReward = 0;
-    if (dmnPayee->nOperatorReward != 0 && dmnPayee->pdmnState->scriptOperatorPayout != CScript()) {
-        // This calculation might eventually turn out to result in 0 even if an operator reward percentage is given.
-        // This will however only happen in a few years when the block rewards drops very low.
-        operatorReward = (masternodeReward * dmnPayee->nOperatorReward) / 10000;
-        masternodeReward -= operatorReward;
-    }
-
-    if (masternodeReward > 0) {
-        voutMasternodePaymentsRet.emplace_back(masternodeReward, dmnPayee->pdmnState->scriptPayout);
-    }
-    if (operatorReward > 0) {
-        voutMasternodePaymentsRet.emplace_back(operatorReward, dmnPayee->pdmnState->scriptOperatorPayout);
-    }
-
+    PaymentsForPayee(dmnPayee, *pindex, nTime, blockReward, voutMasternodePaymentsRet);
     return true;
 }
 

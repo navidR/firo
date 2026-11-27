@@ -1,7 +1,6 @@
-# Helsing Skeleton
+# Helsing private masternode staking
 
-This directory is a consensus-inert implementation skeleton for Helsing private masternode staking.
-It follows `research/Helsing - Private Masternode Staking - Revised Spec.pdf` as the primary model and keeps the earlier Helsing note as background.
+Helsing extends Spark with private collateral and deterministic masternode payouts. The revised Helsing specification governs the implementation.
 
 ## Version 1 integration decisions
 
@@ -11,8 +10,17 @@ It follows `research/Helsing - Private Masternode Staking - Revised Spec.pdf` as
 - Collateral is exactly 1,000 FIRO in atomic units, matching the existing deterministic masternode collateral. The exclusive integer value limit is `MAX_MONEY + 1`, well below the secp256k1 scalar order. The wallet will fund registration with confirmed transparent inputs so the transaction fits the existing mempool ancestor policy.
 - The registration and update payloads start with a little-endian 16-bit version. Registration encodes the sorted IDs, serial and value offsets, tag, context bytes, and three proof byte strings in that order. `stake_id` hashes the versioned registration payload. The parameter hash commits to Spark's four commitment and tag generators plus the Helsing-specific Grootle generators and geometry. The Grootle, Schnorr, and one-input Chaum transcripts have distinct domains and bind the same complete statement. Validation checks the Grootle equations individually so its result is deterministic.
 - A node context encodes the service, operator BLS key, compressed update key, voting key ID, canonical Spark payout address and 32-bit sequence. The service uses the existing Firo IPv4 service encoding, including its network-order port. The update key also identifies the owner in the deterministic masternode list. Registration starts at sequence zero. Each update increments the sequence and uses a strict low-S DER signature from the current update key. The new context becomes effective in the next block and can rotate any context key while retaining the stake ID and tag.
+- The ledger uses the active UTXO view for commitments, plus a per-block index of output IDs from accepted Spark mint, V2 spend and payout transactions. Eligibility starts at activation so that every cover entry has validated transaction provenance. The cover is drawn from one native Spark group and applies Spark's confirmation rule. Spark retains these outputs in its anonymity sets after a private spend.
+- EvoDB stores stake records, active-tag lookups, cover IDs, eligible output IDs and per-block undo in the existing chainstate transaction. Spark supplies used tags, including historical spends. The deterministic masternode list keeps the registration transaction as the node identifier and uses the stake ID with a reserved output index for its collateral reference.
+- Payment selection uses Firo's last-paid ordering, filtering private registrations by maturity and all valid Spark spends in the candidate block. The winning private node receives the existing masternode share as the single payout with ordinal zero. The validator recomputes the exact coinbase output. Eligible transparent nodes use the existing payout split.
 
-Current scope:
+## Regtest activation
+
+Pass `-helsingheight=<height>` on each node of a fresh regtest chain. Select a height at or after DIP3 enforcement and Spark Chaum V2. Generate eligible Spark outputs at or after that height for registrations. Public network activation is unscheduled.
+
+## Historical skeleton inventory
+
+This inventory describes the starting skeleton and its fixtures.
 
 - `OutputId` models the revised spec identity `output_id = (txid, vout)`.
 - `StakeTx` models `HelsingStakeTx = {InCoinIDs, S_prime, C_prime, T, m, Pi_par, Pi_val, Pi_tag}`.

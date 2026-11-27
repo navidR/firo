@@ -8,6 +8,7 @@
 #include "base58.h"
 #include "chainparams.h"
 #include "core_io.h"
+#include "helsing/chain.h"
 #include "script/standard.h"
 #include "ui_interface.h"
 #include "validation.h"
@@ -646,7 +647,9 @@ bool CDeterministicMNManager::BuildNewListFromBlock(const CBlock& block, const C
     newList.SetBlockHash(uint256()); // we can't know the final block hash, so better not return a (invalid) block hash
     newList.SetHeight(nHeight);
 
-    auto payee = oldList.GetMNPayee();
+    const bool helsingActive = helsing::IsActive(Params().GetConsensus(), nHeight);
+    const auto spends = helsingActive ? helsing::GetBlockSpendTags(block) : helsing::SpendTags{};
+    auto payee = helsingActive ? helsing::SelectPayee(oldList, nHeight, spends) : oldList.GetMNPayee();
 
     // we iterate the oldList here and update the newList
     // this is only valid as long these have not diverged at this point, which is the case as long as we don't add
@@ -667,6 +670,9 @@ bool CDeterministicMNManager::BuildNewListFromBlock(const CBlock& block, const C
     });
 
     DecreasePoSePenalties(newList);
+    if (helsingActive) {
+        helsing::RemoveSpentMasternodes(newList, spends);
+    }
 
     // we skip the coinbase
     for (int i = 1; i < (int)block.vtx.size(); i++) {
@@ -677,7 +683,11 @@ bool CDeterministicMNManager::BuildNewListFromBlock(const CBlock& block, const C
             continue;
         }
 
-        if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
+        if (helsingActive && helsing::IsStakeType(tx.nType)) {
+            if (!helsing::UpdateMasternodeList(tx, newList, nHeight, _state)) {
+                return false;
+            }
+        } else if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
             CProRegTx proTx;
             if (!GetTxPayload(tx, proTx)) {
                 assert(false); // this should have been handled already

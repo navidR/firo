@@ -232,6 +232,28 @@ struct StakeRecord {
     int nSpentHeight{-1};
     int nLastUpdateHeight{-1};
     StakeStatus status{StakeStatus::ACTIVE};
+    uint256 registrationTx;
+    int32_t coverGroup{0};
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(stake_id);
+        READWRITE(T);
+        READWRITE(m);
+        READWRITE(nHeight);
+        READWRITE(nSpentHeight);
+        READWRITE(nLastUpdateHeight);
+        uint8_t encodedStatus = static_cast<uint8_t>(status);
+        READWRITE(encodedStatus);
+        if (ser_action.ForRead()) {
+            status = static_cast<StakeStatus>(encodedStatus);
+        }
+        READWRITE(registrationTx);
+        READWRITE(coverGroup);
+    }
 };
 
 } // namespace helsing

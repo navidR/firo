@@ -2,9 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "helsing/chain.h"
 #include "helsing/protocol.h"
 #include "helsing/stake.h"
+#include "chain.h"
+#include "coins.h"
 #include "consensus/consensus.h"
+#include "evo/evodb.h"
 #include "key.h"
 #include "libspark/mint_transaction.h"
 #include "netbase.h"
@@ -12,6 +16,8 @@
 #include "spark/state.h"
 #include "streams.h"
 #include "test/fixtures.h"
+#include "test/test_bitcoin.h"
+#include "validation.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -136,7 +142,7 @@ BOOST_AUTO_TEST_CASE(canonical_stake_and_statement_binding)
 
     CMutableTransaction carrier;
     carrier.nVersion = 3;
-    carrier.nType = TRANSACTION_PROVIDER_REGISTER;
+    carrier.nType = helsing::STAKE_TX_TYPE;
     carrier.vExtraPayload = bytes;
     carrier.vin.emplace_back(COutPoint(txid, 0), CScript() << OP_1);
     carrier.vout.emplace_back(1, CScript() << OP_1);
@@ -211,6 +217,92 @@ BOOST_AUTO_TEST_CASE(stake_update_current_key_and_sequence)
     roundTrip = update;
     roundTrip.sig_update.bytes.push_back(0);
     BOOST_CHECK(!helsing::VerifyUpdate(roundTrip, original, network, parsed));
+}
+
+BOOST_FIXTURE_TEST_CASE(stake_registry_undo_and_cover_index, TestingSetup)
+{
+    LOCK(cs_main);
+    const auto* params = spark::Params::get_default();
+    const spark::SpendKey key(params, Scalar(uint64_t{7}));
+    const spark::FullViewKey viewKey(key);
+    const spark::Address address(spark::IncomingViewKey(viewKey), 1);
+    const uint256 chainId = uint256S("01");
+    const uint256 paidBlockHash = uint256S("02");
+    const uint256 spentBlockHash = uint256S("03");
+    const auto payout = helsing::MakePayoutCoin(chainId, uint256S("04"), address, 5 * COIN);
+    CDataStream encoded(SER_NETWORK, 0);
+    encoded << payout;
+    CScript script = CScript() << OP_SPARKMINT;
+    script.insert(script.end(), encoded.begin(), encoded.end());
+
+    CMutableTransaction coinbase;
+    coinbase.vin.resize(1);
+    coinbase.vout.emplace_back(5 * COIN, script);
+    CBlock paidBlock;
+    paidBlock.vtx.push_back(MakeTransactionRef(coinbase));
+    CBlockIndex paidIndex;
+    paidIndex.phashBlock = &paidBlockHash;
+    paidIndex.nHeight = 1;
+    paidIndex.ensurePrivacyData().sparkMintedCoins[1].push_back(payout);
+
+    helsing::StakeRecord registered;
+    registered.stake_id = uint256S("05");
+    registered.T = params->get_U();
+    registered.nHeight = 1;
+    registered.nLastUpdateHeight = 1;
+    const helsing::OutputId paidId(paidBlock.vtx.front()->GetHash(), 0);
+    helsing::BlockChanges first;
+    first.registrations.push_back({registered, {paidId}});
+    {
+        auto batch = evoDb->BeginTransaction();
+        helsing::ConnectBlock(paidBlock, paidIndex, first);
+        batch->Commit();
+    }
+    BOOST_REQUIRE(evoDb->CommitRootTransaction());
+
+    helsing::StakeRecord actual;
+    BOOST_REQUIRE(helsing::ReadActiveStake(registered.T, actual));
+    BOOST_CHECK(actual.stake_id == registered.stake_id);
+    helsing::OutputId storedPayout;
+    BOOST_REQUIRE(helsing::ReadBlockPayout(paidIndex, storedPayout));
+    BOOST_CHECK(storedPayout == paidId);
+    CCoinsView dummy;
+    CCoinsViewCache coins(&dummy);
+    AddCoins(coins, *paidBlock.vtx.front(), 1);
+    int group = 0;
+    std::vector<helsing::SparkOutputRecord> resolved;
+    BOOST_REQUIRE(helsing::ResolveCover(paidIndex, coins, {paidId}, resolved, group));
+    BOOST_CHECK_EQUAL(group, 1);
+    BOOST_CHECK(resolved.front().S == payout.S);
+    BOOST_CHECK(!helsing::ResolveCover(paidIndex, coins, {{paidId.txid, 1}}, resolved, group));
+
+    helsing::BlockChanges spending;
+    auto spent = registered;
+    spent.status = helsing::StakeStatus::SPENT;
+    spent.nSpentHeight = 2;
+    spending.revisions.emplace_back(registered, spent);
+    CBlockIndex spentIndex;
+    spentIndex.phashBlock = &spentBlockHash;
+    spentIndex.nHeight = 2;
+    {
+        auto batch = evoDb->BeginTransaction();
+        helsing::ConnectBlock(CBlock{}, spentIndex, spending);
+        batch->Commit();
+    }
+    BOOST_CHECK(!helsing::ReadActiveStake(registered.T, actual));
+    BOOST_REQUIRE(helsing::ReadStake(registered.stake_id, actual));
+    BOOST_CHECK(actual.status == helsing::StakeStatus::SPENT);
+
+    auto rollback = evoDb->BeginTransaction();
+    BOOST_REQUIRE(helsing::DisconnectBlock(spentIndex));
+    BOOST_REQUIRE(helsing::ReadActiveStake(registered.T, actual));
+    std::vector<helsing::OutputId> cover;
+    BOOST_REQUIRE(helsing::ReadStakeCover(registered.stake_id, cover));
+    BOOST_CHECK(cover == std::vector<helsing::OutputId>{paidId});
+    BOOST_REQUIRE(helsing::DisconnectBlock(paidIndex));
+    BOOST_CHECK(!helsing::ReadStake(registered.stake_id, actual));
+    BOOST_CHECK(!helsing::ReadBlockPayout(paidIndex, storedPayout));
+    rollback->Commit();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

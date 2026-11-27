@@ -7,6 +7,7 @@
 #include "../saltedhasher.h"
 #include "../sync.h"
 #include "../unordered_lru_cache.h"
+#include "helsing/chain.h"
 
 #include <algorithm>
 #include <limits>
@@ -1813,7 +1814,7 @@ void CSparkState::AddMintsToStateAndBlockIndex(
             latestCoinId);
         auto& pd = index->ensurePrivacyData();
         pd.sparkMintedCoins[latestCoinId].push_back(mint);
-        if (GetBoolArg("-mobile", false)) {
+        if (mint.type != COIN_TYPE_PAYOUT && GetBoolArg("-mobile", false)) {
             COutPoint outPoint;
             CTransactionRef tx;
             if (!GetOutPointFromBlock(outPoint, mint, *pblock, &tx)) {
@@ -2078,6 +2079,20 @@ int CSparkState::GetCoinSetForSpend(
     return numberOfCoins;
 }
 
+static std::pair<uint256, std::vector<unsigned char>> GetRecoveryContext(const CBlockIndex& index, const Coin& coin)
+{
+    if (coin.type == COIN_TYPE_PAYOUT) {
+        helsing::OutputId output;
+        if (helsing::ReadBlockPayout(index, output)) {
+            return {output.txid, coin.serial_context};
+        }
+        return {};
+    }
+    const auto& contexts = index.privacyData().sparkTxHashContext;
+    const auto found = contexts.find(coin.S);
+    return found == contexts.end() ? std::pair<uint256, std::vector<unsigned char>>{} : found->second;
+}
+
 void CSparkState::GetCoinsForRecovery(
         CChain *chain,
         int maxHeight,
@@ -2119,11 +2134,7 @@ void CSparkState::GetCoinsForRecovery(
             if (it != bpd.sparkMintedCoins.end()) {
                 numberOfCoins += it->second.size();
                 for (const auto &coin : it->second) {
-                    std::pair<uint256, std::vector<unsigned char>> txHashContext;
-                    auto ctx = bpd.sparkTxHashContext.find(coin.S);
-                    if (ctx != bpd.sparkTxHashContext.end())
-                        txHashContext = ctx->second;
-                    coins.push_back({coin, txHashContext});
+                    coins.emplace_back(coin, GetRecoveryContext(*block, coin));
                 }
             }
         }
@@ -2217,11 +2228,7 @@ void CSparkState::GetCoinsForRecovery(
                     if (cmp::greater_equal(counter, endIndex)) {
                         break;
                     }
-                    std::pair<uint256, std::vector<unsigned char>> txHashContext;
-                    auto ctx = bpd.sparkTxHashContext.find(coin.S);
-                    if (ctx != bpd.sparkTxHashContext.end())
-                        txHashContext = ctx->second;
-                    coins.push_back({coin, txHashContext});
+                    coins.emplace_back(coin, GetRecoveryContext(*block, coin));
                     ++counter;
                 }
             }
