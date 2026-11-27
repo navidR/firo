@@ -14,9 +14,10 @@ namespace spark {
 
 using namespace secp_primitives;
 
-// Flags for coin types: those generated from mints, and those generated from spends
+// Wire coin types. Payouts can only be created by Helsing coinbase validation.
 const char COIN_TYPE_MINT = 0;
 const char COIN_TYPE_SPEND = 1;
+const char COIN_TYPE_PAYOUT = 2;
 
 struct IdentifiedCoinData {
 	uint64_t i; // diversifier
@@ -90,7 +91,6 @@ public:
     bool operator==(const Coin& other) const;
     bool operator!=(const Coin& other) const;
 
-    // type and v are not included in hash
     uint256 getHash() const;
 
     void setParams(const Params* params);
@@ -100,7 +100,7 @@ protected:
 
 public:
 	const Params* params;
-	char type; // type flag
+	char type{COIN_TYPE_MINT};
 	GroupElement S, K, C; // serial commitment, recovery key, value commitment
 	AEADEncryptedData r_; // encrypted recipient data
 	uint64_t v; // value
@@ -112,7 +112,7 @@ public:
 	inline void SerializationOp(Stream& s, Operation ser_action) {
 		// The type must be valid
 		READWRITE(type);
-		if (type != COIN_TYPE_MINT && type != COIN_TYPE_SPEND) {
+		if (type != COIN_TYPE_MINT && type != COIN_TYPE_SPEND && type != COIN_TYPE_PAYOUT) {
 			throw std::invalid_argument("Cannot deserialize coin due to bad type");
 		}
 		READWRITE(S);
@@ -126,15 +126,18 @@ public:
 		READWRITE(r_);
 		if (ser_action.ForRead()) {
 			this->params = spark::Params::get_default();
+			if (type == COIN_TYPE_PAYOUT) {
+				setSerialContext({});
+			}
 		}
-		if (type == COIN_TYPE_MINT && r_.ciphertext.size() != (1 + AES_BLOCKSIZE) + SCALAR_ENCODING + (1 + params->get_memo_bytes() + 1)) {
+		if (type != COIN_TYPE_SPEND && r_.ciphertext.size() != (1 + AES_BLOCKSIZE) + SCALAR_ENCODING + (1 + params->get_memo_bytes() + 1)) {
 			throw std::invalid_argument("Cannot deserialize mint coin due to bad encrypted data");
 		}
 		if (type == COIN_TYPE_SPEND && r_.ciphertext.size() != 8 + (1 + AES_BLOCKSIZE) + SCALAR_ENCODING + (1 + params->get_memo_bytes() + 1)) {
 			throw std::invalid_argument("Cannot deserialize spend coin due to bad encrypted data");
 		}
 
-		if (type == COIN_TYPE_MINT) {
+		if (type != COIN_TYPE_SPEND) {
 			READWRITE(v);
 		}
 	}

@@ -3,6 +3,10 @@
 
 namespace {
 
+	const std::string PAYOUT_SERIAL_CONTEXT{"Helsing/payout-serial/v1"};
+	const std::string PAYOUT_RECIPIENT_LABEL{"Helsing/payout-recipient/v1"};
+	const std::string MINT_RECIPIENT_LABEL{"Mint coin data"};
+
 	std::string DecodeMemoOrThrow(const std::string& padded_memo, const spark::Params* params)
 	{
 		const std::size_t max_memo = params->get_memo_bytes();
@@ -45,13 +49,13 @@ Coin::Coin(
 	const std::vector<unsigned char>& serial_context
 ) {
 	this->params = params;
-	this->serial_context = serial_context;
 
 	// Validate the type
-	if (type != COIN_TYPE_MINT && type != COIN_TYPE_SPEND) {
+	if (type != COIN_TYPE_MINT && type != COIN_TYPE_SPEND && type != COIN_TYPE_PAYOUT) {
 		throw std::invalid_argument("Bad coin type");
 	}
 	this->type = type;
+	setSerialContext(serial_context);
 
 
 	//
@@ -62,7 +66,7 @@ Coin::Coin(
 	this->K = SparkUtils::hash_div(address.get_d())*SparkUtils::hash_k(k);
 
 	// Construct the serial commitment
-	this->S = this->params->get_F()*SparkUtils::hash_ser(k, serial_context) + address.get_Q2();
+	this->S = this->params->get_F()*SparkUtils::hash_ser(k, this->serial_context) + address.get_Q2();
 
 	// Construct the value commitment
 	this->C = this->params->get_G()*Scalar(v) + this->params->get_H()*SparkUtils::hash_val(k);
@@ -83,7 +87,7 @@ Coin::Coin(
 	//
 
 
-	if (this->type == COIN_TYPE_MINT) {
+	if (this->type != COIN_TYPE_SPEND) {
         this->v = v;
 		// Encrypt recipient data
 		MintCoinRecipientData r;
@@ -92,7 +96,8 @@ Coin::Coin(
 		r.padded_memo = std::string(padded_memo.begin(), padded_memo.end());
 		CDataStream r_stream(SER_NETWORK, PROTOCOL_VERSION);
 		r_stream << r;
-		this->r_ = AEAD::encrypt(address.get_Q1()*SparkUtils::hash_k(k), "Mint coin data", r_stream);
+		const auto& label = type == COIN_TYPE_PAYOUT ? PAYOUT_RECIPIENT_LABEL : MINT_RECIPIENT_LABEL;
+		this->r_ = AEAD::encrypt(address.get_Q1()*SparkUtils::hash_k(k), label, r_stream);
 	} else {
 		// Encrypt recipient data
 		SpendCoinRecipientData r;
@@ -146,12 +151,13 @@ IdentifiedCoinData Coin::identify(const IncomingViewKey& incoming_view_key) {
 	IdentifiedCoinData data;
 
 	// Deserialization means this process depends on the coin type
-	if (this->type == COIN_TYPE_MINT) {
+	if (this->type != COIN_TYPE_SPEND) {
 		MintCoinRecipientData r;
 
 		try {
 			// Decrypt recipient data
-			CDataStream stream = AEAD::decrypt_and_verify(this->K*incoming_view_key.get_s1(), "Mint coin data", this->r_);
+			const auto& label = type == COIN_TYPE_PAYOUT ? PAYOUT_RECIPIENT_LABEL : MINT_RECIPIENT_LABEL;
+			CDataStream stream = AEAD::decrypt_and_verify(this->K*incoming_view_key.get_s1(), label, this->r_);
 			stream >> r;
 		} catch (const std::exception &) {
 			throw std::runtime_error("Unable to identify coin");
@@ -192,6 +198,11 @@ std::size_t Coin::memoryRequired() {
 }
 
 bool Coin::operator==(const Coin& other) const {
+    if ((type == COIN_TYPE_PAYOUT || other.type == COIN_TYPE_PAYOUT) &&
+            (type != other.type || v != other.v)) {
+        return false;
+    }
+
     if(this->S != other.S)
         return false;
 
@@ -225,7 +236,11 @@ uint256 Coin::getHash() const {
 }
 
 void Coin::setSerialContext(const std::vector<unsigned char>& serial_context_) {
-    serial_context = serial_context_;
+    if (type == COIN_TYPE_PAYOUT) {
+        serial_context.assign(PAYOUT_SERIAL_CONTEXT.begin(), PAYOUT_SERIAL_CONTEXT.end());
+    } else {
+        serial_context = serial_context_;
+    }
 }
 
 void Coin::setParams(const Params* params) {

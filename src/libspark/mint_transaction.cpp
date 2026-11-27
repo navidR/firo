@@ -93,6 +93,9 @@ void MintTransaction::setMintTransaction(std::vector<CDataStream>& serializedCoi
     for (auto& stream : serializedCoins) {
         Coin coin(params);
         stream >> coin;
+        if (coin.type == COIN_TYPE_PAYOUT) {
+            throw std::invalid_argument("Spark mint cannot create a Helsing payout");
+        }
         coins.push_back(coin);
         i++;
         if (first) {

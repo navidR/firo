@@ -284,6 +284,9 @@ void ParseSparkMintCoin(const CScript& script, spark::Coin& txCoin)
 
     try {
         stream >> txCoin;
+        if (txCoin.type == COIN_TYPE_PAYOUT && (script.IsSparkSMint() || !stream.empty())) {
+            throw std::invalid_argument("Invalid Helsing payout script");
+        }
     } catch (const std::bad_alloc &) {
         throw;
     } catch (const std::exception &) {
@@ -404,6 +407,9 @@ std::vector<spark::Coin> GetSparkMintCoins(const CTransaction &tx)
                 try {
                     spark::Coin coin(Params::get_default());
                     ParseSparkMintCoin(script, coin);
+                    if (coin.type == COIN_TYPE_PAYOUT && !tx.IsCoinBase()) {
+                        continue;
+                    }
                     coin.setSerialContext(serial_context);
                     result.push_back(coin);
                 } catch (const std::bad_alloc &) {

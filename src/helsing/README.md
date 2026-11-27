@@ -3,6 +3,13 @@
 This directory is a consensus-inert implementation skeleton for Helsing private masternode staking.
 It follows `research/Helsing - Private Masternode Staking - Revised Spec.pdf` as the primary model and keeps the earlier Helsing note as background.
 
+## Version 1 integration decisions
+
+- A stake uses Grootle with radix 8 and four digits. It lists exactly 4,096 distinct ledger outpoints in `OutputId` order. The IDs occupy 147,456 bytes, which leaves room for the proof and context in an ordinary v3 special transaction under the active 230,000-byte payload and 1,000,000-weight relay limits. Spark's five-digit geometry would require 1,179,648 bytes for the IDs alone. Keeping the explicit list avoids adding a compressed reference format or changing relay limits. The wallet will take its decoys from the collateral's native Spark group so the later Spark spend can include them all.
+- A payout uses the Spark mint envelope with coin type 2 and a fixed `Helsing/payout-serial/v1` serial context. Its serial commitment uses Spark's contextual `Hser` with this dedicated context. Its deterministic recipient data uses the `Helsing/payout-recipient/v1` AEAD label. This gives the wallet the existing Spark identify and recover path, including the nonce needed for a standard spend, while the coin type distinguishes payouts from copies of the same commitments submitted as ordinary mints. The mint and spend parsers reject that type in their ordinary output paths. The coinbase must provide the exact recomputed output and its public amount.
+- Helsing hashes use SHA256d over Firo serialization with a CompactSize-prefixed ASCII domain. Fixed-size integers are little-endian, hashes use their 32 wire bytes, and points use Spark's 34-byte encoding. Lists and byte strings use minimal CompactSize lengths. Hash-to-field appends a little-endian 32-bit counter starting at zero and uses the first digest that is a canonical nonzero scalar, interpreting the digest as big-endian. The chain ID is the genesis hash. Payout IDs bind height, parent hash, payout ordinal and stake ID, independently of the candidate coinbase or block hash.
+- Collateral is exactly 1,000 FIRO in atomic units, matching the existing deterministic masternode collateral. The exclusive integer value limit is `MAX_MONEY + 1`, well below the secp256k1 scalar order. The wallet will fund registration with confirmed transparent inputs so the transaction fits the existing mempool ancestor policy.
+
 Current scope:
 
 - `OutputId` models the revised spec identity `output_id = (txid, vout)`.
