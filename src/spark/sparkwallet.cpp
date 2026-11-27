@@ -13,6 +13,7 @@
 #include "sparkname.h"
 #include "../chain.h"
 #include "../init.h"
+#include "helsing/chain.h"
 #include <boost/format.hpp>
 #include <algorithm>
 #include <string>
@@ -917,6 +918,9 @@ void CSparkWallet::RecordMint(IdentifiedMint mint, CWalletDB& walletdb)
     auto& mintMeta = mint.meta;
     auto* sparkState = spark::CSparkState::GetState();
     const auto heightAndId = sparkState->GetMintedCoinHeightAndId(mintMeta.coin);
+    if (mintMeta.type == spark::COIN_TYPE_PAYOUT && heightAndId.first < 0) {
+        throw std::runtime_error("Helsing payout is not on the active chain");
+    }
     mintMeta.nHeight = heightAndId.first;
     mintMeta.nId = heightAndId.second;
     mintMeta.isUsed = sparkState->IsUsedLTag(mint.lTag);
@@ -1961,9 +1965,15 @@ CWalletTx CSparkWallet::CreateSparkSpendTransaction(
             cover_set_data.clear();
             cover_sets.clear();
             for (auto& coin : selectedCoins) {
+                const spark::IdentifiedCoinData identified{coin.i, coin.d, coin.v, coin.k, coin.memo};
+                const auto recovered = coin.coin.recover(fullViewKeySnapshot, identified);
                 spark::CSparkState::SparkCoinGroupInfo nextCoinGroupInfo;
                 uint64_t groupId = coin.nId;
-                if (cmp::greater(sparkState->GetLatestCoinID(), groupId) && sparkState->GetCoinGroupInfo(groupId + 1, nextCoinGroupInfo)) {
+                helsing::StakeRecord stake;
+                if (helsing::IsActive(consensusParams, nHeight + 1) && helsing::ReadActiveStake(recovered.T, stake)) {
+                    // This native group still contains the complete registration cover.
+                    groupId = stake.coverGroup;
+                } else if (cmp::greater(sparkState->GetLatestCoinID(), groupId) && sparkState->GetCoinGroupInfo(groupId + 1, nextCoinGroupInfo)) {
                     if (nextCoinGroupInfo.firstBlock->nHeight <= coin.nHeight)
                         groupId += 1;
                 }
@@ -2009,16 +2019,8 @@ CWalletTx CSparkWallet::CreateSparkSpendTransaction(
                 inputCoinData.v = coin.v;
                 inputCoinData.k = coin.k;
 
-                spark::IdentifiedCoinData identifiedCoinData;
-                identifiedCoinData.i = coin.i;
-                identifiedCoinData.d = coin.d;
-                identifiedCoinData.v = coin.v;
-                identifiedCoinData.k = coin.k;
-                identifiedCoinData.memo = coin.memo;
-                spark::RecoveredCoinData recoveredCoinData = coin.coin.recover(fullViewKeySnapshot, identifiedCoinData);
-
-                inputCoinData.T = recoveredCoinData.T;
-                inputCoinData.s = recoveredCoinData.s;
+                inputCoinData.T = recovered.T;
+                inputCoinData.s = recovered.s;
                 inputs.push_back(inputCoinData);
 
             }

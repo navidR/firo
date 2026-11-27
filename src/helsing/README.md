@@ -18,6 +18,30 @@ Helsing extends Spark with private collateral and deterministic masternode payou
 
 Pass `-helsingheight=<height>` on each node of a fresh regtest chain. Select a height at or after DIP3 enforcement and Spark Chaum V2. Generate eligible Spark outputs at or after that height for registrations. Public network activation is unscheduled.
 
+## Wallet RPCs
+
+Mint exactly 1,000 FIRO to a Spark address in your wallet. Wait until the mint is confirmed and its native Spark group has 4,096 eligible outputs. Find the mint's `lTagHash` with `listsparkmints` and fund a separate transparent address with confirmed inputs for the transaction fee.
+
+```text
+helsing register "lTagHash" "ip:port" "ownerAddress" "operatorPubKey" "votingAddress" "payoutSparkAddress" "feeSourceAddress"
+helsing update "stakeId" "ip:port" "ownerAddress" "operatorPubKey" "votingAddress" "payoutSparkAddress" "feeSourceAddress"
+helsing get "stakeId"
+```
+
+Use a wallet address with a compressed owner key and a BLS operator public key. An empty voting address uses the owner address. The wallet signs an update with the current owner key, even when the new context changes ownership. The `get` command reports the confirmation height, sequence, payout address, cover size, and spend status of a stake.
+
+The wallet recovers coinbase payouts through Spark and spends them with `spendspark`. When spending staked collateral, it uses the saved native group so the selected Spark spend set retains the registration cover. A confirmed collateral spend deactivates the stake. The two-node functional test exercises the full lifecycle. [helsing.py](../../qa/rpc-tests/helsing.py)
+
+## Revised specification checklist
+
+- [x] Enforce unique active tags across the parent ledger and new stakes in a block. Use validated Spark spend tags for deactivation and same-block payout exclusion.
+- [x] Resolve exactly 4,096 sorted, distinct and mature Spark outpoints through the ledger. Restrict eligibility to indexed outputs consumed by tag-revealing Spark spends.
+- [x] Prove the exact collateral value and pay the fee with transparent inputs. Check monetary values before converting them to scalars, within an exclusive limit below the curve order.
+- [x] Bind all three proofs to the chain, version, parameter hash, cover IDs, offsets, tag, context and collateral amount. Enforce canonical payload and proof encodings.
+- [x] Recompute each payout using its registered address, integer amount and non-circular identifier. Identify payouts by ledger outpoint and isolate their coin type from ordinary mint and spend output creation.
+- [x] Authenticate updates with the current key and persist the original cover for later spending. Restore the stake, cover and output index during chain rollback.
+- [x] Exercise registration, update, payout, payout spend, collateral spend, restart and reorg on regtest. Exercise ordinary Spark minting and spending with Helsing disabled.
+
 ## Historical skeleton inventory
 
 This inventory describes the starting skeleton and its fixtures.

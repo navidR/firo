@@ -3,8 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "base58.h"
+#include "chainparams.h"
+#include "coins.h"
 #include "consensus/validation.h"
 #include "core_io.h"
+#include "helsing/chain.h"
+#include "helsing/protocol.h"
+#include "helsing/stake.h"
 #include "init.h"
 #include "messagesigner.h"
 #include "rpc/server.h"
@@ -12,6 +17,7 @@
 #include "validation.h"
 
 #ifdef ENABLE_WALLET
+#include "spark/sparkwallet.h"
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
 #endif//ENABLE_WALLET
@@ -161,7 +167,7 @@ static CBLSSecretKey ParseBLSSecretKey(const std::string& hexKey, const std::str
 #ifdef ENABLE_WALLET
 
 template<typename SpecialTxPayload>
-static void FundSpecialTx(CWallet* pwallet, CMutableTransaction& tx, const SpecialTxPayload& payload, const CTxDestination& fundDest)
+static void FundSpecialTx(CWallet* pwallet, CMutableTransaction& tx, const SpecialTxPayload& payload, const CTxDestination& fundDest, bool confirmedOnly = false)
 {
     assert(pwallet != NULL);
     LOCK2(cs_main, pwallet->cs_wallet);
@@ -198,6 +204,9 @@ static void FundSpecialTx(CWallet* pwallet, CMutableTransaction& tx, const Speci
     pwallet->AvailableCoins(vecOutputs);
 
     for (const auto& out : vecOutputs) {
+        if (confirmedOnly && out.nDepth < 1) {
+            continue;
+        }
         CTxDestination txDest;
         if (ExtractDestination(out.tx->tx->vout[out.i].scriptPubKey, txDest) && txDest == fundDest) {
             coinControl.Select(COutPoint(out.tx->tx->GetHash(), out.i));
@@ -1451,11 +1460,212 @@ UniValue removeislock(const JSONRPCRequest& request)
     }
 }
 
+#ifdef ENABLE_WALLET
+namespace {
+
+struct EncodedHelsingPayload {
+    std::vector<unsigned char> bytes;
+
+    template <typename Stream>
+    void Serialize(Stream& stream) const
+    {
+        stream.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+};
+
+helsing::NodeContext HelsingContext(CWallet& wallet, const UniValue& params)
+{
+    helsing::NodeContext context;
+    context.service = LookupNumeric(params[2].get_str().c_str());
+    context.operatorKey = ParseBLSPubKey(params[4].get_str(), "operator public key");
+    const auto owner = ParsePubKeyIDFromAddress(params[3].get_str(), "owner address");
+    if (!wallet.GetPubKey(owner, context.updateKey)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The wallet must know the owner's compressed public key");
+    }
+    context.votingKey = params[5].get_str().empty() ? owner : ParsePubKeyIDFromAddress(params[5].get_str(), "voting address");
+    context.payoutAddress = params[6].get_str();
+    helsing::NodeContext checked;
+    if (!helsing::DecodeNodeContext(helsing::EncodeNodeContext(context), spark::GetNetworkType(), checked)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Helsing service, keys, or Spark payout address");
+    }
+    return checked;
+}
+
+helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, const helsing::StakeContext& context)
+{
+    const auto meta = wallet.getMintMeta(tagHash);
+    if (meta.txid.IsNull() || meta.isUsed || meta.nHeight < 1 || meta.v != static_cast<uint64_t>(helsing::STAKE_VALUE)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Select a confirmed unspent Spark mint of exactly 1000 FIRO");
+    }
+
+    auto* state = spark::CSparkState::GetState();
+    spark::CSparkState::SparkCoinGroupInfo group;
+    if (!state->GetCoinGroupInfo(meta.nId, group) || !group.firstBlock || !group.lastBlock) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Spark group is unavailable");
+    }
+
+    auto owned = wallet.getCoinFromMeta(meta);
+    const auto* params = spark::Params::get_default();
+    const auto key = wallet.generateSpendKey(params);
+    const spark::FullViewKey viewKey(key);
+    const auto identified = owned.identify(spark::IncomingViewKey(viewKey));
+    const auto recovered = owned.recover(viewKey, identified);
+    helsing::StakeRecord existing;
+    if (primitives::GetLTagHash(recovered.T) != tagHash || state->IsUsedLTag(recovered.T) ||
+            helsing::ReadActiveStake(recovered.T, existing)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The selected Spark mint is spent or already staked");
+    }
+
+    helsing::OutputId collateral;
+    std::vector<helsing::OutputId> candidates;
+    for (const CBlockIndex* index = group.lastBlock; index && index->nHeight >= group.firstBlock->nHeight; index = index->pprev) {
+        if (!index->privacyData().sparkMintedCoins.count(meta.nId)) {
+            continue;
+        }
+        std::vector<helsing::OutputId> outputs;
+        if (!helsing::ReadBlockOutputs(*index, outputs)) {
+            continue;
+        }
+        for (const auto& id : outputs) {
+            if (index->nHeight == meta.nHeight && id.txid == meta.txid) {
+                const auto& entry = pcoinsTip->AccessCoin(COutPoint(id.txid, id.vout));
+                spark::Coin candidate;
+                if (!entry.IsSpent()) {
+                    spark::ParseSparkMintCoin(entry.out.scriptPubKey, candidate);
+                    if (candidate == owned) {
+                        collateral = id;
+                        continue;
+                    }
+                }
+            }
+            candidates.push_back(id);
+        }
+    }
+    if (collateral.txid.IsNull()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The collateral is outside the Helsing eligible output index");
+    }
+    if (candidates.size() < helsing::COVER_SET_SIZE - 1) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The collateral's Spark group needs at least 4096 eligible outputs");
+    }
+    Shuffle(candidates.begin(), candidates.end(), FastRandomContext());
+    candidates.resize(helsing::COVER_SET_SIZE - 1);
+    candidates.push_back(collateral);
+    std::sort(candidates.begin(), candidates.end());
+
+    std::vector<helsing::SparkOutputRecord> cover;
+    int coverGroup;
+    if (!helsing::ResolveCover(*chainActive.Tip(), *pcoinsTip, candidates, cover, coverGroup)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to resolve the Helsing cover against the current chain");
+    }
+    const auto position = std::lower_bound(candidates.begin(), candidates.end(), collateral) - candidates.begin();
+    const spark::InputCoinData witness{static_cast<uint64_t>(coverGroup), static_cast<size_t>(position),
+                                     recovered.s, recovered.T, identified.v, identified.k};
+    return helsing::ProveStake(Params().GetConsensus().hashGenesisBlock, context, cover, witness, viewKey, key);
+}
+
+} // namespace
+#endif // ENABLE_WALLET
+
+static UniValue HelsingRPC(const JSONRPCRequest& request)
+{
+    const auto& args = request.params;
+    const std::string command = args.empty() ? "" : args[0].get_str();
+    const bool registering = command == "register";
+    if (request.fHelp || (command == "get" ? args.size() != 2 :
+            (!(registering || command == "update") || args.size() != 8))) {
+        throw std::runtime_error(
+            "helsing get \"stakeId\"\n"
+            "helsing register \"lTagHash\" \"ip:port\" \"ownerAddress\" \"operatorPubKey\" \"votingAddress\" \"payoutSparkAddress\" \"feeSourceAddress\"\n"
+            "helsing update \"stakeId\" \"ip:port\" \"ownerAddress\" \"operatorPubKey\" \"votingAddress\" \"payoutSparkAddress\" \"feeSourceAddress\"\n"
+            "Register a confirmed 1000 FIRO Spark mint, update its public node context, or read a stake. Use an empty voting address to reuse the owner address.");
+    }
+
+    const uint256 target = ParseHashV(args[1], registering ? "lTagHash" : "stakeId");
+    LOCK(cs_main);
+    helsing::StakeRecord record;
+    helsing::NodeContext current;
+    if (!registering && (!helsing::ReadStake(target, record) ||
+            !helsing::DecodeNodeContext(record.m, spark::GetNetworkType(), current))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Helsing stake not found");
+    }
+    if (command == "get") {
+        std::vector<helsing::OutputId> cover;
+        helsing::ReadStakeCover(target, cover);
+        UniValue result(UniValue::VOBJ);
+        result.push_back(Pair("stakeId", target.GetHex()));
+        result.push_back(Pair("txid", record.registrationTx.GetHex()));
+        result.push_back(Pair("status", record.status == helsing::StakeStatus::ACTIVE ? "active" : "spent"));
+        result.push_back(Pair("activationHeight", record.nHeight));
+        result.push_back(Pair("lastUpdateHeight", record.nLastUpdateHeight));
+        result.push_back(Pair("spentHeight", record.nSpentHeight));
+        result.push_back(Pair("payoutAddress", current.payoutAddress));
+        result.push_back(Pair("service", current.service.ToString()));
+        result.push_back(Pair("sequence", static_cast<int64_t>(current.sequence)));
+        result.push_back(Pair("coverGroup", record.coverGroup));
+        result.push_back(Pair("coverSize", static_cast<int64_t>(cover.size())));
+        return result;
+    }
+
+#ifdef ENABLE_WALLET
+    if (!helsing::IsActive(Params().GetConsensus(), chainActive.Height() + 1)) {
+        throw JSONRPCError(RPC_INVALID_REQUEST, "Helsing is inactive on this chain");
+    }
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, false)) {
+        return NullUniValue;
+    }
+    EnsureWalletIsUnlocked(wallet);
+    auto replacement = HelsingContext(*wallet, args);
+    const CBitcoinAddress feeAddress(args[7].get_str());
+    if (!feeAddress.IsValid()) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid transparent fee source address");
+    }
+    uint256 stakeId = target;
+    EncodedHelsingPayload payload;
+    if (registering) {
+        if (!wallet->sparkWallet) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "A Spark wallet is required to register collateral");
+        }
+        const auto stake = ProveWalletStake(*wallet->sparkWallet, target, helsing::EncodeNodeContext(replacement));
+        stakeId = helsing::StakeId(stake);
+        payload.bytes = helsing::EncodeStake(stake);
+    } else {
+        if (record.status != helsing::StakeStatus::ACTIVE || current.sequence == std::numeric_limits<uint32_t>::max()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "The stake cannot accept an update");
+        }
+        CKey owner;
+        if (!wallet->GetKey(current.updateKey.GetID(), owner)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "The wallet lacks the current owner key");
+        }
+        replacement.sequence = current.sequence + 1;
+        helsing::StakeUpdateTx update;
+        update.stake_id = stakeId;
+        update.m_new = helsing::EncodeNodeContext(replacement);
+        if (!owner.Sign(helsing::UpdateSignatureHash(update), update.sig_update.bytes)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Unable to sign the Helsing update");
+        }
+        payload.bytes = helsing::EncodeStakeUpdate(update);
+    }
+
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = registering ? helsing::STAKE_TX_TYPE : helsing::UPDATE_TX_TYPE;
+    FundSpecialTx(wallet, tx, payload, feeAddress.Get(), true);
+    UniValue result(UniValue::VOBJ);
+    result.push_back(Pair("stakeId", stakeId.GetHex()));
+    result.push_back(Pair("txid", SignAndSendSpecialTx(tx)));
+    return result;
+#else
+    throw JSONRPCError(RPC_WALLET_ERROR, "This operation requires wallet support");
+#endif // ENABLE_WALLET
+}
+
 static const CRPCCommand commands[] =
 { //  category              name                      actor (function)         okSafeMode
   //  --------------------- ------------------------  -----------------------  ----------
     { "evo",                "bls",                    &_bls,                   false, {}  },
     { "evo",                "protx",                  &protx,                  false, {}  },
+    { "evo",                "helsing",                &HelsingRPC,             false, {}  },
     { "evo",                "spork",                  &spork,                  false, {}  },
     { "evo",                "removeislock",           &removeislock,           false, {}  },
 };

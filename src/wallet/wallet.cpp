@@ -1640,6 +1640,10 @@ isminetype CWallet::IsMine(const CTxOut &txout, const CTransaction& tx) const
             return ISMINE_NO;
         }
 
+        if (coin.type == spark::COIN_TYPE_PAYOUT && (!tx.IsCoinBase() || !spark::CSparkState::GetState()->HasCoin(coin))) {
+            return ISMINE_NO;
+        }
+
         coin.setSerialContext(serialContext);
 
         if (!sparkWallet)
@@ -1749,6 +1753,10 @@ bool CWallet::IsMine(const CTransaction& tx) const
                     spark::ParseSparkMintCoin(txout.scriptPubKey, coin);
                 } catch (std::invalid_argument &) {
                     return false;
+                }
+
+                if (coin.type == spark::COIN_TYPE_PAYOUT && (!tx.IsCoinBase() || !spark::CSparkState::GetState()->HasCoin(coin))) {
+                    continue;
                 }
 
                 coin.setSerialContext(serialContext);

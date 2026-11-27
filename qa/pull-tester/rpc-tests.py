@@ -176,6 +176,7 @@ testScripts = [
     # Firo-specific tests
     'transactions_verification_after_restart.py',
     'getblocktemplate_coinbase.py',
+    'helsing.py',
     'consolidation.py',
 
     # Evo Znodes

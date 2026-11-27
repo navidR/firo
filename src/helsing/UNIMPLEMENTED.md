@@ -1,5 +1,7 @@
 # Helsing Unimplemented Decision Report
 
+This report records the gaps in the starting skeleton. The integration rules and checklist are in the current documentation. [Helsing README](README.md)
+
 This report lists the explicit `*_UNIMPLEMENTED` blocker results currently present in `src/helsing/validation.h`.
 Rows group closely related enum cases only when they need the same protocol decision or implementation evidence.
 
