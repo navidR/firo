@@ -52,6 +52,11 @@ class CAccountSender;
 class CWallet;
 }
 
+namespace helsing {
+struct OutputId;
+}
+using HelsingWalletCover = std::pair<int, std::vector<helsing::OutputId>>;
+
 /** Error statuses for the wallet database */
 enum DBErrors
 {
@@ -281,6 +286,8 @@ public:
     bool ReadSparkMint(const uint256& lTagHash, CSparkMintMeta& mint);
     bool EraseSparkMint(const uint256& lTagHash);
     bool WriteHelsingCollateral(const COutPoint& output);
+    bool ReadHelsingCover(const uint256& tagHash, HelsingWalletCover& cover);
+    bool WriteHelsingCover(const uint256& tagHash, const HelsingWalletCover& cover);
     void ListSparkSpends(std::list<CSparkSpendEntry>& listSparkSpends);
     bool WriteSparkSpendEntry(const CSparkSpendEntry& sparkSpend);
     bool ReadSparkSpendEntry(const secp_primitives::GroupElement& lTag, CSparkSpendEntry& sparkSpend);

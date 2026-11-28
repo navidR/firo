@@ -32,7 +32,9 @@ Use a wallet address with a compressed owner key and a BLS operator public key. 
 
 Registration locks the collateral output before broadcast. The lock survives wallet reloads. To spend the collateral deliberately, find its outpoint in `listlockunspent` and temporarily unlock it with `lockunspent true` for that output.
 
-The wallet recovers coinbase payouts through Spark and spends them with `spendspark`. When spending staked collateral, it uses the saved native group so the selected Spark spend set retains the registration cover. A confirmed collateral spend deactivates the stake. The two-node functional test exercises the full lifecycle. [helsing.py](../../qa/rpc-tests/helsing.py)
+The wallet saves the registration cover before broadcasting. A retry uses the same outpoints, or fails if that cover is no longer valid. A Spark spend uses the recorded group when it still contains the collateral, even if the registration is unconfirmed or disconnected.
+
+The wallet recovers coinbase payouts through Spark and spends them with `spendspark`. A confirmed collateral spend deactivates the stake. The two-node functional test exercises the full lifecycle. [helsing.py](../../qa/rpc-tests/helsing.py)
 
 ## Revised specification checklist
 

@@ -1493,7 +1493,7 @@ helsing::NodeContext HelsingContext(CWallet& wallet, const UniValue& params)
 }
 
 helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, const helsing::StakeContext& context,
-                                  COutPoint& collateralOutpoint)
+                                  COutPoint& collateralOutpoint, HelsingWalletCover& publishedCover)
 {
     const auto meta = wallet.getMintMeta(tagHash);
     if (meta.txid.IsNull() || meta.isUsed || meta.nHeight < 1 || meta.v != static_cast<uint64_t>(helsing::STAKE_VALUE)) {
@@ -1519,7 +1519,8 @@ helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, 
     }
 
     helsing::OutputId collateral;
-    std::vector<helsing::OutputId> candidates;
+    const bool reuseCover = !publishedCover.second.empty();
+    auto& candidates = publishedCover.second;
     for (const CBlockIndex* index = group.lastBlock; index && index->nHeight >= group.firstBlock->nHeight; index = index->pprev) {
         if (!index->privacyData().sparkMintedCoins.count(meta.nId)) {
             continue;
@@ -1540,28 +1541,35 @@ helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, 
                     }
                 }
             }
-            candidates.push_back(id);
+            if (!reuseCover) {
+                candidates.push_back(id);
+            }
         }
     }
     if (collateral.txid.IsNull()) {
         throw JSONRPCError(RPC_WALLET_ERROR, "The collateral is outside the Helsing eligible output index");
     }
     collateralOutpoint = COutPoint(collateral.txid, collateral.vout);
-    if (candidates.size() < helsing::COVER_SET_SIZE - 1) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "The collateral's Spark group needs at least 4096 eligible outputs");
+    if (!reuseCover) {
+        if (candidates.size() < helsing::COVER_SET_SIZE - 1) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "The collateral's Spark group needs at least 4096 eligible outputs");
+        }
+        Shuffle(candidates.begin(), candidates.end(), FastRandomContext());
+        candidates.resize(helsing::COVER_SET_SIZE - 1);
+        candidates.push_back(collateral);
+        std::sort(candidates.begin(), candidates.end());
     }
-    Shuffle(candidates.begin(), candidates.end(), FastRandomContext());
-    candidates.resize(helsing::COVER_SET_SIZE - 1);
-    candidates.push_back(collateral);
-    std::sort(candidates.begin(), candidates.end());
 
     std::vector<helsing::SparkOutputRecord> cover;
-    int coverGroup;
-    if (!helsing::ResolveCover(*chainActive.Tip(), *pcoinsTip, candidates, cover, coverGroup)) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to resolve the Helsing cover against the current chain");
+    const auto position = std::lower_bound(candidates.begin(), candidates.end(), collateral);
+    if (position == candidates.end() || *position != collateral ||
+        !helsing::ResolveCover(*chainActive.Tip(), *pcoinsTip, candidates, cover, publishedCover.first)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, reuseCover
+            ? "The published Helsing cover is no longer valid on this chain"
+            : "Unable to resolve the Helsing cover against the current chain");
     }
-    const auto position = std::lower_bound(candidates.begin(), candidates.end(), collateral) - candidates.begin();
-    const spark::InputCoinData witness{static_cast<uint64_t>(coverGroup), static_cast<size_t>(position),
+    const spark::InputCoinData witness{static_cast<uint64_t>(publishedCover.first),
+                                     static_cast<size_t>(position - candidates.begin()),
                                      recovered.s, recovered.T, identified.v, identified.k};
     return helsing::ProveStake(Params().GetConsensus().hashGenesisBlock, context, cover, witness, viewKey, key);
 }
@@ -1626,11 +1634,16 @@ static UniValue HelsingRPC(const JSONRPCRequest& request)
     uint256 stakeId = target;
     EncodedHelsingPayload payload;
     COutPoint collateral;
+    HelsingWalletCover publishedCover;
     if (registering) {
         if (!wallet->sparkWallet) {
             throw JSONRPCError(RPC_WALLET_ERROR, "A Spark wallet is required to register collateral");
         }
-        const auto stake = ProveWalletStake(*wallet->sparkWallet, target, helsing::EncodeNodeContext(replacement), collateral);
+        if (!CWalletDB(wallet->strWalletFile, "r").ReadHelsingCover(target, publishedCover)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Unable to read the published Helsing cover");
+        }
+        const auto stake = ProveWalletStake(*wallet->sparkWallet, target, helsing::EncodeNodeContext(replacement),
+                                           collateral, publishedCover);
         stakeId = helsing::StakeId(stake);
         payload.bytes = helsing::EncodeStake(stake);
     } else {
@@ -1657,9 +1670,11 @@ static UniValue HelsingRPC(const JSONRPCRequest& request)
     FundSpecialTx(wallet, tx, payload, feeAddress.Get(), true);
     if (registering) {
         LOCK(wallet->cs_wallet);
-        // Persist the lock before the registration can become public.
-        if (!CWalletDB(wallet->strWalletFile).WriteHelsingCollateral(collateral)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "Unable to save the Helsing collateral lock");
+        // Keep the lock and cover history together before the registration can become public.
+        CWalletDB walletdb(wallet->strWalletFile);
+        if (!walletdb.TxnBegin() || !walletdb.WriteHelsingCollateral(collateral) ||
+            !walletdb.WriteHelsingCover(target, publishedCover) || !walletdb.TxnCommit()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Unable to save the Helsing collateral lock and cover");
         }
         wallet->LockCoin(collateral);
     }

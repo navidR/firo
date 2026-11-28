@@ -8,6 +8,8 @@
 #include "../../streams.h"
 #include "../../validation.h"
 #include "../../validationinterface.h"
+#include "helsing/protocol.h"
+#include "helsing/types.h"
 
 #include <algorithm>
 #include <boost/test/unit_test.hpp>
@@ -52,6 +54,22 @@ static void ReloadSparkWallet()
 }
 
 BOOST_FIXTURE_TEST_SUITE(spark_wallet_tests, SparkTestingSetup)
+
+BOOST_AUTO_TEST_CASE(helsing_cover_persists)
+{
+    const auto tagHash = uint256S("12");
+    HelsingWalletCover saved{1, {}};
+    for (uint32_t i = 0; i < helsing::COVER_SET_SIZE; ++i) {
+        saved.second.emplace_back(uint256S("34"), i);
+    }
+    {
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        BOOST_REQUIRE(walletdb.WriteHelsingCover(tagHash, saved));
+    }
+    HelsingWalletCover loaded;
+    BOOST_REQUIRE(CWalletDB(pwalletMain->strWalletFile, "r").ReadHelsingCover(tagHash, loaded));
+    BOOST_CHECK(loaded == saved);
+}
 
 BOOST_AUTO_TEST_CASE(standalone_smint_has_no_wallet_provenance)
 {

@@ -6,6 +6,8 @@
 
 #include "base58.h"
 #include "consensus/validation.h"
+#include "helsing/protocol.h"
+#include "helsing/types.h"
 #include "validation.h" // For CheckTransaction
 #include "protocol.h"
 #include "serialize.h"
@@ -17,6 +19,7 @@
 
 #include "bip47/account.h"
 
+#include <algorithm>
 #include <atomic>
 
 #include <boost/version.hpp>
@@ -1460,6 +1463,24 @@ bool CWalletDB::EraseSparkMint(const uint256& lTagHash)
 bool CWalletDB::WriteHelsingCollateral(const COutPoint& output)
 {
     return Write(std::make_pair(std::string("helsingCollateral"), output), true);
+}
+
+bool CWalletDB::ReadHelsingCover(const uint256& tagHash, HelsingWalletCover& cover)
+{
+    const auto key = std::make_pair(std::string("helsingCover"), tagHash);
+    cover = {};
+    if (!Exists(key)) {
+        return true;
+    }
+    return Read(key, cover) && cover.first > 0 && cover.second.size() == helsing::COVER_SET_SIZE &&
+        std::adjacent_find(cover.second.begin(), cover.second.end(), [](const auto& a, const auto& b) {
+            return !(a < b);
+        }) == cover.second.end();
+}
+
+bool CWalletDB::WriteHelsingCover(const uint256& tagHash, const HelsingWalletCover& cover)
+{
+    return Write(std::make_pair(std::string("helsingCover"), tagHash), cover);
 }
 
 void CWalletDB::ListSparkSpends(std::list<CSparkSpendEntry>& listSparkSpends)

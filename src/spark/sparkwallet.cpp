@@ -1967,15 +1967,26 @@ CWalletTx CSparkWallet::CreateSparkSpendTransaction(
             for (auto& coin : selectedCoins) {
                 const spark::IdentifiedCoinData identified{coin.i, coin.d, coin.v, coin.k, coin.memo};
                 const auto recovered = coin.coin.recover(fullViewKeySnapshot, identified);
-                spark::CSparkState::SparkCoinGroupInfo nextCoinGroupInfo;
                 uint64_t groupId = coin.nId;
                 helsing::StakeRecord stake;
-                if (helsing::IsActive(consensusParams, nHeight + 1) && helsing::ReadActiveStake(recovered.T, stake)) {
-                    // This native group still contains the complete registration cover.
+                const bool helsingActive = helsing::IsActive(consensusParams, nHeight + 1);
+                if (helsingActive && helsing::ReadActiveStake(recovered.T, stake)) {
                     groupId = stake.coverGroup;
-                } else if (cmp::greater(sparkState->GetLatestCoinID(), groupId) && sparkState->GetCoinGroupInfo(groupId + 1, nextCoinGroupInfo)) {
-                    if (nextCoinGroupInfo.firstBlock->nHeight <= coin.nHeight)
+                } else {
+                    HelsingWalletCover publishedCover;
+                    if (helsingActive && !CWalletDB(strWalletFile, "r").ReadHelsingCover(
+                            primitives::GetLTagHash(recovered.T), publishedCover)) {
+                        throw std::runtime_error(_("Unable to read the published Helsing cover"));
+                    }
+
+                    // An unconfirmed or disconnected registration still exposes its cover.
+                    spark::CSparkState::SparkCoinGroupInfo nextCoinGroupInfo;
+                    if ((publishedCover.second.empty() || uint64_t(publishedCover.first) == groupId + 1) &&
+                        cmp::greater(sparkState->GetLatestCoinID(), groupId) &&
+                        sparkState->GetCoinGroupInfo(groupId + 1, nextCoinGroupInfo) &&
+                        nextCoinGroupInfo.firstBlock->nHeight <= coin.nHeight) {
                         groupId += 1;
+                    }
                 }
 
                 if (cover_set_data.count(groupId) == 0) {
