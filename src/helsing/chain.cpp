@@ -380,18 +380,9 @@ SpendTags GetBlockSpendTags(const CBlock& block)
     return spends;
 }
 
-std::shared_ptr<const CDeterministicMN> SelectPayee(const CDeterministicMNList& parentList,
-                                                   int height, const SpendTags& spends)
+template <typename IsEligible>
+static CDeterministicMNCPtr SelectEligiblePayee(const CDeterministicMNList& parentList, IsEligible isEligible)
 {
-    const int maturity = std::max(1, Params().GetConsensus().nEvoZnodeMinimumConfirmations);
-    const auto isEligible = [&](const auto& node) {
-        if (!IsPrivateMasternode(*node)) {
-            return true;
-        }
-        StakeRecord record;
-        return ReadStake(node->collateralOutpoint.hash, record) && record.status == StakeStatus::ACTIVE &&
-            height - record.nHeight >= maturity && !spends.count(record.T) && !IsAlreadySpent(record.T);
-    };
     const auto first = parentList.GetMNPayee();
     if (!first || isEligible(first)) {
         return first;
@@ -402,6 +393,34 @@ std::shared_ptr<const CDeterministicMN> SelectPayee(const CDeterministicMNList& 
         }
     }
     return {};
+}
+
+CDeterministicMNCPtr SelectPayee(const CDeterministicMNList& parentList, int height, const SpendTags& spends)
+{
+    const int maturity = std::max(1, Params().GetConsensus().nEvoZnodeMinimumConfirmations);
+    return SelectEligiblePayee(parentList, [&](const auto& node) {
+        if (!IsPrivateMasternode(*node)) {
+            return true;
+        }
+        StakeRecord record;
+        return ReadStake(node->collateralOutpoint.hash, record) && record.status == StakeStatus::ACTIVE &&
+            height - record.nHeight >= maturity && !spends.count(record.T) && !IsAlreadySpent(record.T);
+    });
+}
+
+CDeterministicMNCPtr SelectHistoricalPayee(const CDeterministicMNList& parentList, const CBlockIndex& block)
+{
+    const int maturity = std::max(1, Params().GetConsensus().nEvoZnodeMinimumConfirmations);
+    return SelectEligiblePayee(parentList, [&](const auto& node) {
+        if (!IsPrivateMasternode(*node)) {
+            return true;
+        }
+        // The parent list supplies the historical context. A later spend does not change this payee.
+        StakeRecord record;
+        return ReadStake(node->collateralOutpoint.hash, record) && block.nHeight - record.nHeight >= maturity &&
+            (record.status == StakeStatus::ACTIVE || record.nSpentHeight > block.nHeight) &&
+            !block.privacyData().spentLTags.count(record.T);
+    });
 }
 
 bool UpdateMasternodeList(const CTransaction& tx, CDeterministicMNList& list, int height,

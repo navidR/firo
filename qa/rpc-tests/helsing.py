@@ -138,6 +138,9 @@ class HelsingTest(BitcoinTestFramework):
         assert_equal(spent['spentHeight'], staker.getblockcount())
         assert_equal(spent['coverSize'], 4096)
         assert registration['txid'] not in staker.protx('list', 'registered')
+        winners = staker.znode('winners', '2')
+        assert_equal(winners[str(spent['spentHeight'])], 'Unknown')
+        assert_equal(winners[str(staker.getblock(next_block)['height'])], replacement_address)
 
         staker.invalidateblock(spend_block)
         assert_equal(staker.helsing('get', stake_id), updated)

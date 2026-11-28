@@ -39,6 +39,8 @@ using SpendTags = std::unordered_set<GroupElement, spark::CLTagHash>;
 SpendTags GetBlockSpendTags(const CBlock& block);
 std::shared_ptr<const CDeterministicMN> SelectPayee(const CDeterministicMNList& parentList,
                                                    int height, const SpendTags& spends);
+std::shared_ptr<const CDeterministicMN> SelectHistoricalPayee(const CDeterministicMNList& parentList,
+                                                             const CBlockIndex& block);
 bool UpdateMasternodeList(const CTransaction& tx, CDeterministicMNList& list, int height,
                           CValidationState& state);
 void RemoveSpentMasternodes(CDeterministicMNList& list, const SpendTags& spends);

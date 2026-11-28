@@ -184,7 +184,10 @@ std::map<int, std::string> GetRequiredPaymentsStrings(int nStartHeight, int nEnd
     bool doProjection = false;
     for(int h = nStartHeight; h < nEndHeight; h++) {
         if (h <= nChainTipHeight) {
-            auto payee = deterministicMNManager->GetListForBlock(chainActive[h - 1]).GetMNPayee();
+            const auto list = deterministicMNManager->GetListForBlock(chainActive[h - 1]);
+            const auto payee = helsing::IsActive(Params().GetConsensus(), h)
+                ? helsing::SelectHistoricalPayee(list, *chainActive[h])
+                : list.GetMNPayee();
             mapPayments.emplace(h, GetRequiredPaymentsString(h, payee));
         } else {
             doProjection = true;
