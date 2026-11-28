@@ -39,6 +39,7 @@ class CAccountingEntry;
 struct CBlockLocator;
 class CKeyPool;
 class CMasterKey;
+class COutPoint;
 class CScript;
 class CWallet;
 class CWalletTx;
@@ -279,6 +280,7 @@ public:
     bool WriteSparkMint(const uint256& lTagHash, const CSparkMintMeta& mint);
     bool ReadSparkMint(const uint256& lTagHash, CSparkMintMeta& mint);
     bool EraseSparkMint(const uint256& lTagHash);
+    bool WriteHelsingCollateral(const COutPoint& output);
     void ListSparkSpends(std::list<CSparkSpendEntry>& listSparkSpends);
     bool WriteSparkSpendEntry(const CSparkSpendEntry& sparkSpend);
     bool ReadSparkSpendEntry(const secp_primitives::GroupElement& lTag, CSparkSpendEntry& sparkSpend);

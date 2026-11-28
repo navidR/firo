@@ -2483,7 +2483,11 @@ std::list<CSparkMintMeta> CSparkWallet::GetAvailableSparkCoins(const CCoinContro
         coins.push_back(mint);
     }
 
-    std::set<COutPoint> lockedCoins = pwalletMain->setLockedCoins;
+    std::set<COutPoint> lockedCoins;
+    {
+        LOCK(pwalletMain->cs_wallet);
+        lockedCoins = pwalletMain->setLockedCoins;
+    }
 
     // Filter out coins that have not been selected from CoinControl should that be used
     coins.remove_if([lockedCoins, coinControl](const CSparkMintMeta& coin) {

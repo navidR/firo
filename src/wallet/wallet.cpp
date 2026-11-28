@@ -4034,6 +4034,18 @@ bool CWallet::CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, CCon
         LOCK2(cs_main, cs_wallet);
         LogPrintf("CommitTransaction:\n%s", wtxNew.tx->ToString());
 
+        // A stake may reserve an input after Spark transaction construction.
+        if (sparkWallet && !setLockedCoins.empty() && wtxNew.tx->IsSparkSpend() &&
+            helsing::IsActive(Params().GetConsensus(), chainActive.Height() + 1)) {
+            for (const auto& tag : spark::GetSparkUsedTags(*wtxNew.tx)) {
+                const auto mint = sparkWallet->getMintMeta(primitives::GetLTagHash(tag));
+                COutPoint output;
+                if (!mint.txid.IsNull() && spark::GetOutPoint(output, mint.coin) && setLockedCoins.count(output)) {
+                    return state.Error("Spark input is locked");
+                }
+            }
+        }
+
         // Persist Spark output metadata atomically before mempool acceptance.
         // AcceptToMemoryPool inserts the transaction and updates Spark spend
         // state, so a later disk-full failure would otherwise be reported as a

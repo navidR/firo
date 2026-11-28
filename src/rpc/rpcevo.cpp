@@ -20,6 +20,7 @@
 #include "spark/sparkwallet.h"
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
+#include "wallet/walletdb.h"
 #endif//ENABLE_WALLET
 
 #include "wallet/coincontrol.h"
@@ -1491,7 +1492,8 @@ helsing::NodeContext HelsingContext(CWallet& wallet, const UniValue& params)
     return checked;
 }
 
-helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, const helsing::StakeContext& context)
+helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, const helsing::StakeContext& context,
+                                  COutPoint& collateralOutpoint)
 {
     const auto meta = wallet.getMintMeta(tagHash);
     if (meta.txid.IsNull() || meta.isUsed || meta.nHeight < 1 || meta.v != static_cast<uint64_t>(helsing::STAKE_VALUE)) {
@@ -1544,6 +1546,7 @@ helsing::StakeTx ProveWalletStake(CSparkWallet& wallet, const uint256& tagHash, 
     if (collateral.txid.IsNull()) {
         throw JSONRPCError(RPC_WALLET_ERROR, "The collateral is outside the Helsing eligible output index");
     }
+    collateralOutpoint = COutPoint(collateral.txid, collateral.vout);
     if (candidates.size() < helsing::COVER_SET_SIZE - 1) {
         throw JSONRPCError(RPC_WALLET_ERROR, "The collateral's Spark group needs at least 4096 eligible outputs");
     }
@@ -1622,11 +1625,12 @@ static UniValue HelsingRPC(const JSONRPCRequest& request)
     }
     uint256 stakeId = target;
     EncodedHelsingPayload payload;
+    COutPoint collateral;
     if (registering) {
         if (!wallet->sparkWallet) {
             throw JSONRPCError(RPC_WALLET_ERROR, "A Spark wallet is required to register collateral");
         }
-        const auto stake = ProveWalletStake(*wallet->sparkWallet, target, helsing::EncodeNodeContext(replacement));
+        const auto stake = ProveWalletStake(*wallet->sparkWallet, target, helsing::EncodeNodeContext(replacement), collateral);
         stakeId = helsing::StakeId(stake);
         payload.bytes = helsing::EncodeStake(stake);
     } else {
@@ -1651,6 +1655,14 @@ static UniValue HelsingRPC(const JSONRPCRequest& request)
     tx.nVersion = 3;
     tx.nType = registering ? helsing::STAKE_TX_TYPE : helsing::UPDATE_TX_TYPE;
     FundSpecialTx(wallet, tx, payload, feeAddress.Get(), true);
+    if (registering) {
+        LOCK(wallet->cs_wallet);
+        // Persist the lock before the registration can become public.
+        if (!CWalletDB(wallet->strWalletFile).WriteHelsingCollateral(collateral)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Unable to save the Helsing collateral lock");
+        }
+        wallet->LockCoin(collateral);
+    }
     UniValue result(UniValue::VOBJ);
     result.push_back(Pair("stakeId", stakeId.GetHex()));
     result.push_back(Pair("txid", SignAndSendSpecialTx(tx)));

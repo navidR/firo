@@ -426,6 +426,12 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 ssValue >> pwallet->mapSparkAddressBook[strAddress].purpose;
             }
         }
+        else if (strType == "helsingCollateral")
+        {
+            COutPoint output;
+            ssKey >> output;
+            pwallet->LockCoin(output);
+        }
         else if (strType == "tx")
         {
             uint256 hash;
@@ -1449,6 +1455,11 @@ bool CWalletDB::ReadSparkMint(const uint256& lTagHash, CSparkMintMeta& mint)
 bool CWalletDB::EraseSparkMint(const uint256& lTagHash)
 {
     return Erase(std::make_pair(std::string("sparkMint"), lTagHash));
+}
+
+bool CWalletDB::WriteHelsingCollateral(const COutPoint& output)
+{
+    return Write(std::make_pair(std::string("helsingCollateral"), output), true);
 }
 
 void CWalletDB::ListSparkSpends(std::list<CSparkSpendEntry>& listSparkSpends)

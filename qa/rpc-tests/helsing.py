@@ -25,7 +25,8 @@ class HelsingTest(BitcoinTestFramework):
         self.node_args = ['-sparkchaumv2height=550', '-helsingheight=550']
 
     def setup_network(self):
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, [self.node_args] * self.num_nodes)
+        # The full-size cover can take longer than the default RPC deadline to spend.
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, [self.node_args] * self.num_nodes, timewait=120)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks(self.nodes)
 
@@ -72,6 +73,8 @@ class HelsingTest(BitcoinTestFramework):
         service = '127.0.0.1:18501'
         registration = staker.helsing('register', collateral_tag_hash, service, owner, operator, '', original_address, fee_address)
         stake_id = registration['stakeId']
+        collateral_locks = [output for output in staker.listlockunspent() if output['txid'] == collateral]
+        assert_equal(len(collateral_locks), 1)
         registration_block = staker.generate(1)[0]
         sync_blocks(self.nodes)
         assert registration['txid'] in staker.getblock(registration_block)['tx']
@@ -87,6 +90,7 @@ class HelsingTest(BitcoinTestFramework):
                               service, owner, operator, '', original_address, fee_address)
         staker.invalidateblock(registration_block)
         assert_raises_jsonrpc(-5, 'Helsing stake not found', staker.helsing, 'get', stake_id)
+        assert collateral_locks[0] in staker.listlockunspent()
         staker.reconsiderblock(registration_block)
         assert_equal(staker.helsing('get', stake_id), active)
         sync_blocks(self.nodes)
@@ -129,7 +133,11 @@ class HelsingTest(BitcoinTestFramework):
         assert_equal(staker.helsing('get', stake_id), updated)
         assert staker.verifychain(4, 12)
 
-        collateral_spend = staker.spendspark({staker.getnewaddress(): {'amount': 999, 'subtractFee': False}})
+        assert collateral_locks[0] in staker.listlockunspent()
+        spend = {staker.getnewaddress(): {'amount': 999, 'subtractFee': False}}
+        assert_raises_jsonrpc(-4, 'Spark spend creation failed', staker.spendspark, spend)
+        assert staker.lockunspent(True, collateral_locks)
+        collateral_spend = staker.spendspark(spend)
         spend_block = staker.generate(1)[0]
         assert collateral_spend in staker.getblock(spend_block)['tx']
         assert_equal(self.payout(staker, spend_block)[1], [])

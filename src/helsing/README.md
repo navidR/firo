@@ -30,6 +30,8 @@ helsing get "stakeId"
 
 Use a wallet address with a compressed owner key and a BLS operator public key. An empty voting address uses the owner address. The wallet signs an update with the current owner key, even when the new context changes ownership. The `get` command reports the confirmation height, sequence, payout address, cover size, and spend status of a stake.
 
+Registration locks the collateral output before broadcast. The lock survives wallet reloads. To spend the collateral deliberately, find its outpoint in `listlockunspent` and temporarily unlock it with `lockunspent true` for that output.
+
 The wallet recovers coinbase payouts through Spark and spends them with `spendspark`. When spending staked collateral, it uses the saved native group so the selected Spark spend set retains the registration cover. A confirmed collateral spend deactivates the stake. The two-node functional test exercises the full lifecycle. [helsing.py](../../qa/rpc-tests/helsing.py)
 
 ## Revised specification checklist
