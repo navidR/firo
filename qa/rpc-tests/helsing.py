@@ -97,6 +97,8 @@ class HelsingTest(BitcoinTestFramework):
         assert_equal(len(outputs), 1)
         payout_amount = outputs[0]['value']
         wait_until(lambda: self.find_mint(recipient, payout_txid, payout_amount), timeout=30)
+        wait_until(lambda: payout_txid in [tx['txid'] for tx in recipient.listtransactions()], timeout=30)
+        assert_equal(recipient.getwalletinfo()['immature_balance'], 0)
         payout_spend = recipient.spendspark({recipient.getnewaddress(): {'amount': Decimal('0.25'), 'subtractFee': False}})
         sync_mempools(self.nodes)
         staker.generate(1)

@@ -45,6 +45,7 @@
 #include "crypto/aes.h"
 
 #include "evo/deterministicmns.h"
+#include "helsing/chain.h"
 
 #include <assert.h>
 #include <atomic>
@@ -2421,7 +2422,16 @@ CAmount CWalletTx::GetImmatureCredit(bool fUseCache) const
     {
         if (fUseCache && fImmatureCreditCached)
             return nImmatureCreditCached;
-        nImmatureCreditCached = pwallet->GetCredit(*this, ISMINE_SPENDABLE);
+        CAmount credit = 0;
+        for (const auto& output : tx->vout) {
+            if (!helsing::IsPayoutScript(output.scriptPubKey)) {
+                credit += pwallet->GetCredit(output, *tx, ISMINE_SPENDABLE);
+                if (!MoneyRange(credit)) {
+                    throw std::runtime_error("GetImmatureCredit: value out of range");
+                }
+            }
+        }
+        nImmatureCreditCached = credit;
         fImmatureCreditCached = true;
         return nImmatureCreditCached;
     }
